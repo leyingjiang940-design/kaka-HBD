@@ -48,8 +48,8 @@
     let model = null, modelId = null, onClick = null;
     let k0 = 1, height = 1, radius = 1, baseDist = 6, zoom = 1, baseY = 0;
     let active = false, raf = 0, last = 0, t = 0, lastTouch = -1e9;
-    const anim = { hop: -1, kick: 0, scrollO: 1, scrollOT: 1, capT: -1, capsule: null, capTop: null, capBot: null };
-    let onCapsuleOpen = null;
+    const anim = { hop: -1, kick: 0, scrollO: 1, scrollOT: 1 };
+    let onScroll = null;
 
     function setModel(id, opts) {
       opts = opts || {};
@@ -57,11 +57,13 @@
       const m = window.__cafe.modelFor(id, clipPlane);
       if (!m) return false;
       model = m.group; modelId = id;
-      holder.add(model);
+      // 量尺寸要在挂到展台之前：holder 还留着上一个模型的缩放和位移，
+      // 挂上去再量会量进旧变换里，新模型就被缩得看不见或跑到画布外面
       model.updateMatrixWorld(true);
       const box = new THREE.Box3().setFromObject(model);
       const size = box.getSize(new THREE.Vector3());
       const center = box.getCenter(new THREE.Vector3());
+      holder.add(model);
       k0 = 1.5 / Math.max(size.x, size.y, size.z, 0.001);
       holder.scale.setScalar(k0);
       baseY = -box.min.y * k0;
@@ -70,17 +72,10 @@
       radius = 0.5 * size.length() * k0;
       zoom = 1;
       pivot.rotation.set(0.1, opts.yaw == null ? 0.45 : opts.yaw, 0);
-      anim.hop = -1; anim.kick = 0; anim.capT = -1;
+      anim.hop = -1; anim.kick = 0;
       anim.scrollO = anim.scrollOT = opts.scrollO == null ? 1 : opts.scrollO;
-      anim.capsule = m.extras.capsule || null;
-      if (anim.capsule) {
-        anim.capTop = anim.capsule.children[0];
-        anim.capBot = anim.capsule.children[1];
-        anim.capsule.visible = false;
-        model.add(anim.capsule);
-      }
       onClick = opts.onClick || null;
-      onCapsuleOpen = opts.onCapsuleOpen || null;
+      onScroll = opts.onScroll || null;
       if (id === 'film') applyScroll(anim.scrollO);
       resize();
       return true;
@@ -88,13 +83,30 @@
 
     function clearModel() {
       if (model) { holder.remove(model); model = null; }
-      modelId = null; onClick = null; onCapsuleOpen = null;
-      anim.capsule = null; anim.capT = -1;
+      modelId = null; onClick = null; onScroll = null;
     }
 
     function applyScroll(o) {
-      const yB = window.__cafe.layoutScroll(o, model);
-      clipLocal.constant = -(yB + 0.05);
+      const xR = window.__cafe.layoutScroll(o, model);
+      // 只露出右轴以左：法线 (-1,0,0)，constant = 右轴的 x
+      clipLocal.normal.set(-1, 0, 0);
+      clipLocal.constant = xR;
+      fitFilm(xR);
+    }
+
+    /* 卷轴只给「左轴 → 纸卷」这一段取景：拉得越开，镜头越远 */
+    function fitFilm(xR) {
+      const b = new THREE.Box3(
+        new THREE.Vector3(-0.26, -0.8, -0.16),
+        new THREE.Vector3(xR + 0.24, 0.62, 0.16));
+      const size = b.getSize(new THREE.Vector3()), center = b.getCenter(new THREE.Vector3());
+      k0 = 1.5 / Math.max(size.x, size.y, size.z, 0.001);
+      holder.scale.setScalar(k0);
+      baseY = -b.min.y * k0;
+      holder.position.set(-center.x * k0, baseY, -center.z * k0);
+      height = size.y * k0;
+      radius = 0.5 * size.length() * k0;
+      resize();
     }
 
     function resize() {
@@ -143,28 +155,7 @@
         applyScroll(anim.scrollO);
       }
 
-      /* 扭蛋：胶囊掉出来、弹两下、开壳 */
-      if (anim.capT >= 0 && anim.capsule) {
-        anim.capT += dt;
-        const e = anim.capT;
-        anim.capsule.visible = true;
-        if (e < 0.45) {
-          const f = e / 0.45;
-          anim.capsule.position.set(0, 0.62 - f * f * 0.49, 0.52 + f * 0.16);
-        } else {
-          const f = Math.min(1, (e - 0.45) / 0.7);
-          anim.capsule.position.set(Math.sin(f * 7) * 0.05,
-            0.13 + Math.abs(Math.sin(f * 8)) * 0.08 * (1 - f), 0.68 + f * 0.04);
-        }
-        const open = Math.max(0, Math.min(1, (e - 1.15) / 0.5));
-        anim.capTop.position.y = open * 0.22;
-        anim.capTop.rotation.z = open * 0.6;
-        anim.capBot.position.y = -open * 0.04;
-        if (e > 1.15 && !anim.capOpened) { anim.capOpened = true; if (onCapsuleOpen) onCapsuleOpen(); }
-        if (e > 2.4) { anim.capT = -1; anim.capOpened = false; anim.capsule.visible = false; }
-      }
-
-      holder.updateMatrixWorld(true);
+      pivot.updateMatrixWorld(true);          // 连 pivot 一起更新，裁剪面才不会慢一帧
       clipPlane.copy(clipLocal).applyMatrix4(holder.matrixWorld);
 
       const d = baseDist * zoom;
@@ -175,7 +166,7 @@
 
     /* ── 交互：拖动旋转 / 双指与滚轮缩放 / 点击 ─────────────── */
     const ptrs = new Map();
-    let moved = 0, downT = 0, pinch0 = 0, zoom0 = 1;
+    let moved = 0, downT = 0, pinch0 = 0, zoom0 = 1, scrollDrag = null;
     const pinchDist = () => {
       const p = [...ptrs.values()];
       return Math.hypot(p[0].x - p[1].x, p[0].y - p[1].y) || 1;
@@ -185,8 +176,12 @@
       try { canvas.setPointerCapture(e.pointerId); } catch (_) { /* 合成事件 */ }
       ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
       lastTouch = performance.now();
-      if (ptrs.size === 1) { moved = 0; downT = performance.now(); }
-      else if (ptrs.size === 2) { pinch0 = pinchDist(); zoom0 = zoom; }
+      if (ptrs.size === 1) {
+        moved = 0; downT = performance.now();
+        // 卷轴：横向拖动就是拉开 / 卷回
+        scrollDrag = modelId === 'film'
+          ? { x: e.clientX, o: anim.scrollOT, w: Math.max(120, canvas.clientWidth * 0.8) } : null;
+      } else if (ptrs.size === 2) { pinch0 = pinchDist(); zoom0 = zoom; scrollDrag = null; }
     });
     canvas.addEventListener('pointermove', (e) => {
       const p = ptrs.get(e.pointerId);
@@ -196,8 +191,15 @@
       lastTouch = performance.now();
       if (ptrs.size === 1) {
         moved += Math.abs(dx) + Math.abs(dy);
-        pivot.rotation.y += dx * 0.011;
-        pivot.rotation.x = Math.max(-0.35, Math.min(0.75, pivot.rotation.x + dy * 0.007));
+        if (scrollDrag) {
+          anim.scrollO = anim.scrollOT = Math.max(0, Math.min(1,
+            scrollDrag.o + (e.clientX - scrollDrag.x) / scrollDrag.w));
+          applyScroll(anim.scrollO);
+          if (onScroll) onScroll(anim.scrollO, false);
+        } else {
+          pivot.rotation.y += dx * 0.011;
+          pivot.rotation.x = Math.max(-0.35, Math.min(0.75, pivot.rotation.x + dy * 0.007));
+        }
       } else if (ptrs.size === 2) {
         zoom = Math.max(0.55, Math.min(1.9, zoom0 * pinch0 / pinchDist()));
       }
@@ -207,6 +209,8 @@
       const wasSingle = ptrs.size === 1;
       ptrs.delete(e.pointerId);
       lastTouch = performance.now();
+      if (wasSingle && scrollDrag && moved >= 6 && onScroll) onScroll(anim.scrollO, true);   // 松手：吸附到整张
+      scrollDrag = null;
       if (wasSingle && moved < 6 && performance.now() - downT < 450 && e.type === 'pointerup') {
         hop();
         if (onClick) onClick();
@@ -235,7 +239,6 @@
         if (!raf) raf = requestAnimationFrame(frame);
       },
       stop() { active = false; },
-      spinCapsule() { anim.capT = 0; anim.capOpened = false; },
       setScrollOpen(o, instant) {
         anim.scrollOT = Math.max(0, Math.min(1, o));
         if (instant) { anim.scrollO = anim.scrollOT; if (modelId === 'film') applyScroll(anim.scrollO); }

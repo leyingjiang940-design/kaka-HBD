@@ -79,9 +79,10 @@
 
   function enterFocus(a) {
     focusId = a.id;
+    gachaUi = -1;
     if (!fpOn) cafe.focus(a.id);              // 第一人称只冒气泡，不动镜头
-    if (a.id === 'film') cafe.setScrollOpen(1);   // 凑近看的时候顺手把卷轴拉开
-    if (a.id !== 'polaroid') cafe.interact(a.id); // 物件自己也动一下
+    if (a.id === 'film' && cafe.scrollStep === 0) cafe.setScrollStep(1);   // 凑近看的时候先把第一张拉开
+    if (a.id !== 'polaroid' && a.id !== 'gacha') cafe.interact(a.id);       // 物件自己也动一下
     document.body.classList.add('is-focus');
     hotLayer.classList.add('is-off');
     backPill.hidden = false;
@@ -90,6 +91,7 @@
 
   function exitFocus() {
     if (!focusId) return;
+    if (focusId === 'gacha' && cafe.gachaState() >= 3) cafe.resetCapsule();   // 蛋还在手里：放回去
     focusId = null;
     cafe.unfocus();
     document.body.classList.remove('is-focus');
@@ -106,8 +108,17 @@
 
   function perform(a) {
     if (a.id === 'polaroid') { openCamera(); return; }   // 点一下直接开相机
+    if (a.id === 'gacha') { gachaStep(); return; }       // 扭蛋机有自己的流程
     openObjCard(a);
-    if (a.id === 'gacha') spinGacha();
+  }
+
+  /* 扭蛋：摇手柄 → 蛋落进空档 → 自己蹲下拿 → 打开 → 看纸条 */
+  function gachaStep() {
+    const s = cafe.gachaState();
+    if (s === 0) { cafe.interact('gacha'); return; }
+    if (s === 2) { cafe.grabCapsule(); return; }
+    if (s === 4) { cafe.openCapsule(); return; }
+    if (s === 6) { const a = byId('gacha'); if (a) openObjCard(a); }
   }
 
   actPill.addEventListener('click', () => {
@@ -153,10 +164,10 @@
 
   function onStageClick(x, y) {
     // 1) 正好点在某个光点上  2) 点在 3D 物件本体上  3) 手抖：离最近的也算
-    let id = nearestAnchor(x, y, 20), photo = 0;
+    let id = nearestAnchor(x, y, 20), photo = 0, roll = 0;
     if (!id) {
       const p = cafe.pick(x, y);
-      if (p) { id = p.id; photo = p.photo || 0; }
+      if (p) { id = p.id; photo = p.photo || 0; roll = p.roll || 0; }
     }
     if (!id) id = nearestAnchor(x, y, 40);
     if (!id) { if (focusId) exitFocus(); return; }
@@ -165,6 +176,11 @@
     if (a.id === 'film' && photo > 0) {      // 点到卷轴里的照片：直接放大
       if (focusId !== 'film') enterFocus(a);
       openLightbox(refList(a), photo - 1);
+      return;
+    }
+    if (a.id === 'film' && roll) {           // 点到纸卷：再拉开一张；全拉开了就卷回去
+      if (focusId !== 'film') { hit(a); return; }
+      if (cafe.scrollStep >= 6) cafe.setScrollStep(0); else cafe.stepScroll(1);
       return;
     }
     hit(a);
@@ -207,7 +223,18 @@
     { prize: true, cn: '🌟 万能许愿券 ×1—— 任意一个愿望，说到做到，长期有效。',
       en: '🌟 All-purpose wish pass ×1 — any one wish, I will make it happen, no expiry.' },
   ];
-  const gacha = { idx: -1, spinning: false, count: 0 };
+  const gacha = { idx: -1, count: 0 };
+  /* 扭蛋机每个阶段的气泡 / 药丸文案 */
+  const GACHA_UI = [
+    { cn: '熊：扭一个，今天手气好。', en: 'Bear: spin one — luck is on your side today.', act: '扭一个', actEn: 'spin one' },
+    { cn: '熊：转呀转，蛋要出来啦……', en: 'Bear: round and round, here it comes…', act: '转呀转…', actEn: 'spinning…' },
+    { cn: '熊：蛋掉进空档里了，蹲下来拿吧。', en: 'Bear: it dropped into the bay — crouch down and grab it.', act: '蹲下拿蛋', actEn: 'crouch and grab' },
+    { cn: '熊：拿到了。', en: 'Bear: got it.', act: '…', actEn: '…' },
+    { cn: '熊：打开看看里面写了什么。', en: 'Bear: open it and see what it says.', act: '打开它', actEn: 'open it' },
+    { cn: '熊：打开啦。', en: 'Bear: it is open.', act: '…', actEn: '…' },
+    { cn: '熊：纸条上写着——', en: 'Bear: the slip says —', act: '看纸条', actEn: 'read the slip' },
+  ];
+  let gachaUi = -1;
 
   const wishes = [];
   let lastShot = null;
@@ -239,13 +266,13 @@
         onClick: () => {
           if (a.id === 'wish') { const i = $('wishInput'); if (i) i.focus(); return; }
           if (a.id === 'gacha') { spinGacha(); return; }
+          if (a.id === 'film') { stepScroll(1); return; }
           cafe.interact(a.id);
         },
-        onCapsuleOpen: () => {
-          gacha.spinning = false;
-          gacha.idx = (Math.random() * GACHA.length) | 0;
-          gacha.count++;
-          if (cardAnchor && cardAnchor.id === 'gacha') renderCard(cardAnchor);
+        onScroll: (o, done) => {
+          cafe.setScrollOpen(o);
+          if (done) { cafe.snapScroll(); if (viewer) viewer.setScrollOpen(cafe.scrollOpen); }
+          syncScrollUi();
         },
       });
       viewer.start();
@@ -255,11 +282,19 @@
   function closeObjCard() {
     if (objcard.hidden) return;
     stopTyping();
+    const wasGacha = cardAnchor && cardAnchor.id === 'gacha';
     objcard.hidden = true;
     cardAnchor = null;
-    gacha.spinning = false;
     if (viewer) { viewer.stop(); viewer.clearModel(); }
+    if (wasGacha) cafe.resetCapsule();
   }
+  /* 胶囊一打开，就掉一张纸条出来 */
+  cafe.onCapsuleOpened(() => {
+    gacha.idx = (Math.random() * GACHA.length) | 0;
+    gacha.count++;
+    const a = byId('gacha');
+    if (a) openObjCard(a);
+  });
   objcard.querySelectorAll('[data-close]').forEach(b => b.addEventListener('click', closeObjCard));
 
   function renderCard(a) {
@@ -332,7 +367,7 @@
         ? 'Turn the knob — the capsule drops, pops open, and out comes a slip.'
         : '转一下手柄，胶囊掉出来、弹开，就给你一张纸条。') + '</p>';
     }
-    h += '<div class="oc-actions"><button class="oc-btn" type="button" data-spin' + (gacha.spinning ? ' disabled' : '') + '>' +
+    h += '<div class="oc-actions"><button class="oc-btn" type="button" data-spin>' +
       (gacha.idx < 0 ? (en ? 'spin one' : '扭一个') : (en ? 'spin again' : '再扭一次')) + '</button></div>';
     if (gacha.count > 1) {
       h += '<p class="gacha__count">' + (en ? 'capsules opened: ' : '已经扭开 ' ) + gacha.count +
@@ -341,41 +376,37 @@
     return h;
   }
   function spinGacha() {
-    if (!cardAnchor || cardAnchor.id !== 'gacha' || gacha.spinning) return;
-    gacha.spinning = true;
-    cafe.interact('gacha');
-    const b = ocBody.querySelector('[data-spin]');
-    if (b) b.disabled = true;
-    if (viewer) viewer.spinCapsule();
-    else {
-      gacha.spinning = false;
-      gacha.idx = (Math.random() * GACHA.length) | 0;
-      gacha.count++;
-      renderCard(cardAnchor);
-    }
+    if (!cardAnchor || cardAnchor.id !== 'gacha') return;
+    closeObjCard();            // 关掉卡片，回到机器前
+    cafe.resetCapsule();
+    cafe.interact('gacha');    // 再摇一次
   }
 
-  /* 卷轴：滑杆自由开合 */
+  /* 卷轴：一张一张拉开，可以直接拖 */
   function scrollHtml() {
     const en = langEn;
-    const v = Math.round(cafe.scrollOpen * 100);
-    return '<div class="scroll__ctl"><div class="scroll__row"><span>' + (en ? 'rolled' : '卷起') + '</span>' +
-      '<input class="scroll__range" type="range" min="0" max="100" value="' + v + '" style="--fill:' + v + '%" aria-label="' +
-      (en ? 'unroll the scroll' : '卷轴开合') + '" />' +
-      '<span>' + (en ? 'unrolled' : '拉开') + '</span></div></div>' +
-      '<div class="oc-actions"><button class="oc-btn" type="button" data-scroll="1">' + (en ? 'unroll it all' : '全部拉开') +
-      '</button><button class="oc-btn oc-btn--ghost" type="button" data-scroll="0">' + (en ? 'roll it back' : '卷回去') +
+    const k = cafe.scrollStep;
+    let dots = '';
+    for (let i = 1; i <= 6; i++) dots += '<i' + (i <= k ? ' class="on"' : '') + '></i>';
+    return '<p class="oc-note">' + (en
+      ? 'Drag the scroll sideways to pull it open — one photo at a time.'
+      : '横向拖动卷轴，一张一张拉开；也可以直接点下面的按钮。') + '</p>' +
+      '<div class="scroll__dots">' + dots + '<span class="scroll__n">' + k + ' / 6</span></div>' +
+      '<div class="oc-actions"><button class="oc-btn" type="button" data-scroll="1">' + (en ? 'pull one more' : '拉开一张') +
+      '</button><button class="oc-btn oc-btn--ghost" type="button" data-scroll="-1">' + (en ? 'roll it back' : '卷回去') +
       '</button></div>';
   }
-  function setScroll(o, fromRange) {
-    o = clamp(o, 0, 1);
-    cafe.setScrollOpen(o);
-    if (viewer) viewer.setScrollOpen(o);
-    const r = ocBody.querySelector('.scroll__range');
-    if (r) {
-      if (!fromRange) r.value = String(Math.round(o * 100));
-      r.style.setProperty('--fill', Math.round(o * 100) + '%');
-    }
+  function syncScrollUi() {
+    const k = cafe.scrollStep;
+    ocBody.querySelectorAll('.scroll__dots i').forEach((d, i) => d.classList.toggle('on', i < k));
+    const n = ocBody.querySelector('.scroll__n');
+    if (n) n.textContent = k + ' / 6';
+  }
+  function stepScroll(d) {
+    if (cafe.scrollStep >= 6 && d > 0) cafe.setScrollStep(0);   // 全拉开了，再点就卷回去
+    else cafe.stepScroll(d);
+    if (viewer && viewer.id === 'film') viewer.setScrollOpen(cafe.scrollOpen);
+    syncScrollUi();
   }
 
   ocBody.addEventListener('click', (e) => {
@@ -387,10 +418,7 @@
     if (t.closest('[data-play]')) { cafe.interact(a.id); if (viewer) viewer.hop(); return; }
     if (t.closest('[data-goto-cards]')) { closeObjCard(); setTab('cards'); return; }
     const sc = t.closest('[data-scroll]');
-    if (sc) setScroll(+sc.dataset.scroll, false);
-  });
-  ocBody.addEventListener('input', (e) => {
-    if (e.target.classList.contains('scroll__range')) setScroll(+e.target.value / 100, true);
+    if (sc) stepScroll(+sc.dataset.scroll);
   });
   ocBody.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && e.target.id === 'wishInput') { e.preventDefault(); addWish(); }
@@ -1026,6 +1054,40 @@
     if (!focusId || !objcard.hidden) return;
     const a = byId(focusId);
     if (!a) return;
+
+    // 扭蛋机：文案跟着流程走；蛋拿到手里之后，气泡和药丸固定在屏幕上下
+    if (focusId === 'gacha') {
+      const s = cafe.gachaState();
+      if (s !== gachaUi) {
+        gachaUi = s;
+        const u = GACHA_UI[s];
+        bubbleText.textContent = langEn ? u.en : u.cn;
+        bubble.hidden = !bubbleText.textContent;
+        actText.textContent = langEn ? u.actEn : u.act;
+        actPill.hidden = s === 1 || s === 3 || s === 5;      // 正在转 / 正在拿 / 正在开
+      }
+      if (s >= 3) {
+        const bh = bubble.offsetHeight || 52, ph = actPill.offsetHeight || 44;
+        bubble.style.opacity = '1'; actPill.style.opacity = '1';
+        bubble.style.left = (w / 2).toFixed(1) + 'px';
+        bubble.style.top = (76 + bh).toFixed(1) + 'px';
+        actPill.style.left = (w / 2).toFixed(1) + 'px';
+        actPill.style.top = (h - 150).toFixed(1) + 'px';
+        return;
+      }
+    }
+
+    // 卷轴：拉开之后气泡和药丸固定在屏幕上下，别挡住照片
+    if (focusId === 'film' && cafe.scrollOpen > 0.3) {
+      const bh = bubble.offsetHeight || 52, ph = actPill.offsetHeight || 44;
+      bubble.style.opacity = '1'; actPill.style.opacity = '1';
+      bubble.style.left = (w / 2).toFixed(1) + 'px';
+      bubble.style.top = (76 + bh).toFixed(1) + 'px';
+      actPill.style.left = (w / 2).toFixed(1) + 'px';
+      actPill.style.top = (h - 150).toFixed(1) + 'px';
+      return;
+    }
+
     const p = cafe.project(a.pos);
     const shown = p.visible ? '1' : '0';
     bubble.style.opacity = shown;
@@ -1050,10 +1112,14 @@
   }
 
   /* ── main loop ─────────────────────────────────────────── */
-  let framesDrawn = 0;
+  let framesDrawn = 0, lastStep = -1;
   function loop() {
     cafe.update();
     updateHud();
+    if (focusId === 'film' || (cardAnchor && cardAnchor.id === 'film')) {
+      const k = cafe.scrollStep;
+      if (k !== lastStep) { lastStep = k; syncScrollUi(); }
+    }
     framesDrawn++;
     if (framesDrawn === 3) loader.classList.add('is-gone');
     requestAnimationFrame(loop);

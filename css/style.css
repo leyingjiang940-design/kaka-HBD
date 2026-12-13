@@ -639,6 +639,14 @@ body.is-home .tabs { opacity: 0; pointer-events: none; transform: translateX(-50
   background: #fff; border: 2px solid var(--red); box-shadow: 0 4px 10px rgba(0,0,0,.2); cursor: grab;
 }
 .scroll__range::-moz-range-thumb { width: 22px; height: 22px; border-radius: 50%; background: #fff; border: 2px solid var(--red); }
+/* 卷轴进度：六张照片拉开了几张 */
+.scroll__dots { display: flex; align-items: center; gap: 9px; margin-top: 16px; }
+.scroll__dots i {
+  width: 9px; height: 9px; border-radius: 50%; background: rgba(36,26,28,.16);
+  transition: background .25s ease, transform .25s ease;
+}
+.scroll__dots i.on { background: var(--red); transform: scale(1.2); }
+.scroll__n { margin-left: auto; font-family: var(--f-sans); font-size: 12px; color: #8a7f73; letter-spacing: .04em; }
 
 /* ============================================================
    LIGHTBOX
