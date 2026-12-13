@@ -1,115 +1,415 @@
 /* ============================================================
-   app.js — hotspots, modals, guestbook, scroll choreography
+   app.js — 点击式导航 / 热点 / 气泡+药丸 / 物件卡片 / 扭蛋 / 撕拉 / 留言墙
+   全程不滚动：首页点「进入房间」，之后用底部标签切换 房间 / 小卡 / 留言墙
    ============================================================ */
 (function () {
   'use strict';
 
-  const canvas = document.getElementById('gl');
-  const stage  = document.getElementById('stage');
-  const hotLayer = document.getElementById('hotspots');
-  const loader = document.getElementById('loader');
-  const hero   = document.getElementById('hero');
-  const roombar = document.getElementById('roombar');
+  const $ = (id) => document.getElementById(id);
+  const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+  const escapeHtml = (s) => String(s).replace(/[&<>"']/g, c =>
+    ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+  const canvas = $('gl');
+  const hotLayer = $('hotspots');
+  const loader = $('loader');
 
   const cafe = CafeScene.init(canvas);
   const anchors = cafe.anchors;
   window.__cafe = cafe;
-  let langEn = false;
 
-  /* ── build hotspot labels ─────────────────────────────── */
-  const hotEls = [];
-  anchors.forEach((a, i) => {
+  let viewer = null;
+  try { viewer = CafeViewer.init($('viewer')); } catch (err) { viewer = null; }
+
+  let langEn = false;
+  let home = true;            // 还在首页
+  let tab = 'room';           // room | cards | wall
+  let focusId = null;         // 正在近景看哪个物件
+  let fpOn = false;           // 第一人称
+  let tourOn = false, tourIdx = -1, tourTimer = 0;
+
+  const byId = (id) => anchors.find(a => a.id === id);
+  const nameOf = (a) => (langEn && a.enName ? a.enName : a.cn);
+  const actLabel = (a) => (langEn ? (a.actEn || 'open') : (a.act || '打开'));
+
+  /* ── 热点：每个物件一个发光小点 ───────────────────────── */
+  const hotEls = anchors.map((a) => {
     const el = document.createElement('div');
     el.className = 'hot';
     el.dataset.id = a.id;
-    el.innerHTML =
-      '<span class="hot__halo"></span>' +
-      '<span class="hot__stem"></span>' +
-      '<div class="hot__tag"><span class="hot__en">' + a.en + '</span>' +
-      '<span class="hot__cn">' + a.cn + '</span></div>';
+    el.innerHTML = '<span class="hot__halo"></span>' +
+      '<div class="hot__tag">' + a.icon + ' ' + a.cn + '<b>' + a.en + '</b></div>';
     hotLayer.appendChild(el);
-    hotEls.push({ el, tag: el.querySelector('.hot__tag'), def: a, visible: false });
-    // 拖拽视角时如果刚好从标签上划过，不要误触进入近景
+    // 拖拽视角时刚好从光点上划过，不要误触
     let hx = 0, hy = 0;
-    el.addEventListener('pointerdown', (e) => { hx = e.clientX; hy = e.clientY; });
-    el.addEventListener('click', (e) => {
-      if (Math.hypot(e.clientX - hx, e.clientY - hy) > 8) return;
-      e.stopPropagation(); hit(a);
+    el.addEventListener('pointerdown', (e) => {
+      hx = e.clientX; hy = e.clientY;
+      cafe.beginDrag(e);          // 从光点上起手拖动也要能转视角
     });
+    el.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (home || tab !== 'room') return;
+      if (Math.hypot(e.clientX - hx, e.clientY - hy) > 8) return;
+      hit(a);
+    });
+    return { el, a };
   });
 
-  /* ── modal ─────────────────────────────────────────────── */
-  const modal = document.getElementById('modal');
-  const mIcon = document.getElementById('modalIcon');
-  const mTitle = document.getElementById('modalTitle');
-  const mEn = document.getElementById('modalEn');
-  const mBody = document.getElementById('modalBody');
+  /* ── 气泡 + 药丸按钮 ─────────────────────────────────── */
+  const bubble = $('bubble'), bubbleText = $('bubbleText');
+  const actPill = $('actPill'), actIcon = $('actIcon'), actName = $('actName'), actText = $('actText');
+  const backPill = $('backPill'), backText = $('backText');
+  const roomHintText = $('roomHintText');
 
-  /* 扭蛋纸条：不要编号，一次只随机抽一张 */
+  function roomHintCopy() {
+    if (fpOn) return langEn ? 'first-person · drag to look around · click things to say hi'
+      : '第一人称 · 拖动画面转头 · 点击物件打个招呼';
+    return langEn ? 'drag to look around · click anything that glows'
+      : '拖动画面转动视角 · 点击发光的小物开始互动';
+  }
+
+  function showSay(a) {
+    bubbleText.textContent = (langEn && a.sayEn) || a.say || '';
+    bubble.hidden = !bubbleText.textContent;
+    actIcon.textContent = a.icon;
+    actName.textContent = nameOf(a);
+    actText.textContent = actLabel(a);
+    actPill.hidden = false;
+  }
+
+  function enterFocus(a) {
+    focusId = a.id;
+    if (!fpOn) cafe.focus(a.id);              // 第一人称只冒气泡，不动镜头
+    if (a.id === 'film') cafe.setScrollOpen(1);   // 凑近看的时候顺手把卷轴拉开
+    if (a.id !== 'polaroid') cafe.interact(a.id); // 物件自己也动一下
+    document.body.classList.add('is-focus');
+    hotLayer.classList.add('is-off');
+    backPill.hidden = false;
+    showSay(a);
+  }
+
+  function exitFocus() {
+    if (!focusId) return;
+    focusId = null;
+    cafe.unfocus();
+    document.body.classList.remove('is-focus');
+    bubble.hidden = true;
+    actPill.hidden = true;
+    backPill.hidden = true;
+  }
+
+  function hit(a) {
+    stopTour();
+    if (focusId === a.id) perform(a);
+    else enterFocus(a);
+  }
+
+  function perform(a) {
+    if (a.id === 'polaroid') { openCamera(); return; }   // 点一下直接开相机
+    openObjCard(a);
+    if (a.id === 'gacha') spinGacha();
+  }
+
+  actPill.addEventListener('click', () => {
+    const a = byId(focusId);
+    if (!a) return;
+    stopTour();
+    perform(a);
+  });
+  backPill.addEventListener('click', () => { stopTour(); exitFocus(); });
+
+  /* ── 点 3D 画面：物件本体 / 光点 / 照片 ───────────────── */
+  const objcard = $('objcard');
+  const lightbox = $('lightbox');
+  const shot = $('shot');
+
+  let downX = 0, downY = 0, downT = 0, downOnCanvas = false;
+  canvas.addEventListener('pointerdown', (e) => {
+    downX = e.clientX; downY = e.clientY; downT = performance.now();
+    downOnCanvas = true;
+    stopTour();
+  });
+  window.addEventListener('pointerup', (e) => {
+    if (!downOnCanvas) return;
+    downOnCanvas = false;
+    if (home || tab !== 'room') return;
+    if (!objcard.hidden || !lightbox.hidden || !shot.hidden) return;
+    if (Math.abs(e.clientX - downX) > 8 || Math.abs(e.clientY - downY) > 8) return;
+    if (performance.now() - downT > 500) return;
+    onStageClick(e.clientX, e.clientY);
+  });
+  window.addEventListener('pointercancel', () => { downOnCanvas = false; });
+
+  function nearestAnchor(x, y, maxD) {
+    let id = null, nd = maxD;
+    for (const a of anchors) {
+      const p = cafe.project(a.pos);
+      if (!p.visible) continue;
+      const d = Math.hypot(p.x - x, p.y - y);
+      if (d < nd) { nd = d; id = a.id; }
+    }
+    return id;
+  }
+
+  function onStageClick(x, y) {
+    // 1) 正好点在某个光点上  2) 点在 3D 物件本体上  3) 手抖：离最近的也算
+    let id = nearestAnchor(x, y, 20), photo = 0;
+    if (!id) {
+      const p = cafe.pick(x, y);
+      if (p) { id = p.id; photo = p.photo || 0; }
+    }
+    if (!id) id = nearestAnchor(x, y, 40);
+    if (!id) { if (focusId) exitFocus(); return; }
+    const a = byId(id);
+    if (!a) return;
+    if (a.id === 'film' && photo > 0) {      // 点到卷轴里的照片：直接放大
+      if (focusId !== 'film') enterFocus(a);
+      openLightbox(refList(a), photo - 1);
+      return;
+    }
+    hit(a);
+  }
+
+  /* ── 物件卡片：左边 3D 展示台，右边说明 + 互动 + 参考图 ── */
+  const ocKicker = $('ocKicker'), ocTitle = $('ocTitle'), ocBody = $('ocBody'), ocRefs = $('ocRefs'), ocHint = $('ocHint');
+  let cardAnchor = null;
+
+  /* 扭蛋：10 条鼓励 + 5 条奖品，每次随机一张，可以重复 */
   const GACHA = [
-    '奶茶/咖啡一杯，随时兑',
-    '一顿饭我请客，地点你挑',
-    '陪你逛街一次，全程不抱怨',
-    '听你吐槽一小时，只听不插嘴',
-    '今日特权：你说了算，我服从',
-    '陪伴散步一次，晚风搭子已就位',
-    '好运加倍卡：本周事事顺利',
-    '宜摸鱼卡：今天允许你不卷',
-    '愿你想吃的都能吃到，想做的都有回应',
-    '心愿签：一个小愿望，我陪你实现',
-    '干饭运满分：接下来顿顿都香',
-    '新的阶段稳扎稳打，想去的地方都能抵达',
-    '今日专属搭子，全程在线',
-    '今日份情绪保镖，负责哄你开心',
-    '唱一句歌给我听',
-    '发一张你今天的自拍',
-    '讲一个笑话，不好笑也算完成',
-    '免费再扭一次',
-    '小零食一包，即刻领取',
+    { cn: '又长大一岁啦，别急着证明什么，你已经做得很好了。',
+      en: 'One year older — no need to prove anything. You are already doing great.' },
+    { cn: '新的一岁，愿你想去的地方都能到达，想爱的人都在身边。',
+      en: 'A new year of life: may every place you want to go be reachable, and everyone you love be right beside you.' },
+    { cn: '记得哦，你的存在本身，就是一件很美好的事。',
+      en: 'Remember: your existence, all by itself, is a beautiful thing.' },
+    { cn: '慢慢来也没关系，花有花期，你有你自己的节奏。',
+      en: 'It is fine to take it slow — flowers have their season, and you have your own rhythm.' },
+    { cn: '愿你永远有「说走就走」的勇气，和「被人放在心上」的运气。',
+      en: 'May you always have the courage to go at a whim, and the luck of being held dear by someone.' },
+    { cn: '新的一岁，继续做那个闪闪发光、独一无二的自己吧。',
+      en: 'This new year, keep being that shining, one-of-a-kind you.' },
+    { cn: '所有美好都会按时抵达，你只管大胆往前走。',
+      en: 'Everything good will arrive on time — just keep walking forward, boldly.' },
+    { cn: '别怕犯错，也别怕重来，你比自己以为的要强大得多。',
+      en: 'Do not be afraid of mistakes, or of starting over. You are far stronger than you think.' },
+    { cn: '新岁愿望：兜里有钱，心里有爱，眼里有光。',
+      en: 'New-year wish: money in your pocket, love in your heart, light in your eyes.' },
+    { cn: '生日快乐！今天你最大，所有愿望统统实现。',
+      en: 'Happy birthday! Today you rule — every wish comes true.' },
+    { prize: true, cn: '🧋 奶茶自由券 ×1—— 想喝什么随便点，我来买单。',
+      en: '🧋 Bubble-tea freedom pass ×1 — order whatever you like, it is on me.' },
+    { prize: true, cn: '🍰 生日蛋糕一块—— 口味造型你挑，我负责安排。',
+      en: '🍰 One slice of birthday cake — you pick the flavor and the look, I will arrange it.' },
+    { prize: true, cn: '🍜 大餐兑换券 ×1—— 餐厅任选，你坐下来只管吃。',
+      en: '🍜 Big-meal voucher ×1 — pick any restaurant; just sit down and eat.' },
+    { prize: true, cn: '🎬 电影票两张—— 片子你选，爆米花我包，陪你看完。',
+      en: '🎬 Two movie tickets — you choose the film, popcorn is on me, and I will watch it with you.' },
+    { prize: true, cn: '🌟 万能许愿券 ×1—— 任意一个愿望，说到做到，长期有效。',
+      en: '🌟 All-purpose wish pass ×1 — any one wish, I will make it happen, no expiry.' },
   ];
-  const GACHA_EN = [
-    'A milk tea / coffee, redeemable anytime',
-    'A meal on me — you pick the place',
-    'One shopping trip together, no complaints',
-    'One hour of listening to you vent, no interruptions',
-    "Today's privilege: you decide, I obey",
-    'One walk together — your evening-breeze buddy is ready',
-    'Luck doubled: everything goes smoothly this week',
-    "Official slacking card: you're allowed not to grind today",
-    'May everything you crave find you, and every wish get an answer',
-    "Wish tag: one small wish, and I'll help make it happen",
-    'Full marks for eating well: every meal ahead tastes great',
-    'Steady steps into the new chapter — may every place you want to go be reachable',
-    "Today's exclusive companion, online all day",
-    "Today's emotional bodyguard, in charge of cheering you up",
-    'Sing me a line',
-    'Send me a selfie from today',
-    'Tell me a joke — even if it is not funny, it still counts',
-    'One free spin',
-    'A pack of snacks, claim it now',
-  ];
-  function drawStrip(en) {
-    const arr = en ? GACHA_EN : GACHA;
-    return arr[(Math.random() * arr.length) | 0];
-  }
-  function gachaHtml(text, en) {
-    return '<p class="gacha__lead">' + (en
-      ? 'The capsule machine only gives one slip today —'
-      : '扭蛋机今天只吐一张纸条——') + '</p>' +
-      '<div class="gacha__slip"><span class="gacha__cap">🎟️</span>' +
-      '<span class="gacha__text">' + escapeHtml(text) + '</span></div>' +
-      '<button class="gacha__again" type="button" data-repull>' + (en ? 'spin again' : '再扭一次') + '</button>';
+  const gacha = { idx: -1, spinning: false, count: 0 };
+
+  const wishes = [];
+  let lastShot = null;
+
+  const REF_EN = {
+    film: 'Memory ',
+    card: 'Photocard · one of a kind',
+    merch: 'Lu Chen · 5th anniv. · 40cm',
+  };
+  function refList(a) {
+    return (a.refs || []).map((r) => ({
+      src: r.src,
+      cap: r.cap,
+      capEn: a.id === 'film' ? REF_EN.film + String(r.cap).replace(/\D/g, '') : (REF_EN[a.id] || r.cap),
+    }));
   }
 
-  /* 信：一个字一个字慢慢写出来 */
+  function openObjCard(a) {
+    cardAnchor = a;
+    stopTyping();
+    objcard.hidden = false;                   // 先显示，卡片才有尺寸
+    ocKicker.textContent = a.en;
+    ocTitle.textContent = nameOf(a);
+    ocHint.textContent = langEn ? 'drag to rotate · scroll to zoom' : '拖动旋转 · 滚轮缩放';
+    renderCard(a);
+    if (viewer) {
+      viewer.setModel(a.id, {
+        scrollO: a.id === 'film' ? cafe.scrollOpen : 1,
+        onClick: () => {
+          if (a.id === 'wish') { const i = $('wishInput'); if (i) i.focus(); return; }
+          if (a.id === 'gacha') { spinGacha(); return; }
+          cafe.interact(a.id);
+        },
+        onCapsuleOpen: () => {
+          gacha.spinning = false;
+          gacha.idx = (Math.random() * GACHA.length) | 0;
+          gacha.count++;
+          if (cardAnchor && cardAnchor.id === 'gacha') renderCard(cardAnchor);
+        },
+      });
+      viewer.start();
+    }
+  }
+
+  function closeObjCard() {
+    if (objcard.hidden) return;
+    stopTyping();
+    objcard.hidden = true;
+    cardAnchor = null;
+    gacha.spinning = false;
+    if (viewer) { viewer.stop(); viewer.clearModel(); }
+  }
+  objcard.querySelectorAll('[data-close]').forEach(b => b.addEventListener('click', closeObjCard));
+
+  function renderCard(a) {
+    const en = langEn;
+    const html = en && a.htmlEn ? a.htmlEn : a.html;
+    let extra = '';
+    if (a.id === 'wish') extra = wishHtml();
+    else if (a.id === 'gacha') extra = gachaHtml();
+    else if (a.id === 'film') extra = scrollHtml();
+    else if (a.id === 'card') {
+      extra = '<div class="oc-actions"><button class="oc-btn" type="button" data-goto-cards>' +
+        (en ? 'go tear it open' : '去撕开') + '</button></div>';
+    } else if (a.id !== 'letter' && a.id !== 'polaroid') {
+      extra = '<div class="oc-actions"><button class="oc-btn" type="button" data-play>' +
+        actLabel(a) + '</button></div>';
+    }
+    if (a.id === 'letter') typeLetter(html);
+    else { stopTyping(); ocBody.innerHTML = html + extra; }
+    renderRefs(refList(a));
+  }
+
+  function renderRefs(refs) {
+    ocRefs._refs = refs;
+    if (!refs.length) { ocRefs.innerHTML = ''; return; }
+    ocRefs.innerHTML = '<p class="objcard__refsLabel">' + (langEn ? 'reference' : '参考图') + '</p><div class="refs">' +
+      refs.map((r, i) => '<button class="ref' + (refs.length === 1 ? ' ref--wide' : '') + '" type="button" data-ref="' + i + '">' +
+        '<img src="' + r.src + '" alt="" loading="lazy" /><span>' +
+        escapeHtml((langEn && r.capEn) || r.cap || '') + '</span></button>').join('') + '</div>';
+  }
+
+  /* 许愿：写到蛋糕顶上的小牌子里 */
+  function wishHtml() {
+    const t = langEn
+      ? { lead: 'Write a wish — it will appear on the little sign on top of the cake.',
+          ph: 'write down your wish…', add: 'write it on the sign',
+          empty: 'The sign on the cake is still blank. Write the first wish.' }
+      : { lead: '在蛋糕顶上的小牌牌写一句愿望吧，写完字就会出现在牌子上。',
+          ph: '写下你的愿望…', add: '写到牌子上',
+          empty: '蛋糕上的小牌子还是空的，写第一句愿望吧。' };
+    return '<p>' + t.lead + '</p>' +
+      '<div class="wish__form"><input id="wishInput" maxlength="32" placeholder="' + t.ph + '" />' +
+      '<button type="button" data-wish>' + t.add + '</button></div>' +
+      (wishes.length
+        ? '<div class="wish__list">' + wishes.map((w, i) =>
+            '<div class="wish__item">' + (i === 0 ? '♡ ' : '· ') + escapeHtml(w) + '</div>').join('') + '</div>'
+        : '<p class="oc-note">' + t.empty + '</p>');
+  }
+  function addWish() {
+    const inp = $('wishInput');
+    const v = inp && inp.value.trim();
+    if (!v) { if (inp) inp.focus(); return; }
+    wishes.unshift(v);
+    if (wishes.length > 5) wishes.pop();
+    cafe.setCakeWish(v);
+    if (viewer) viewer.hop();
+    if (cardAnchor) renderCard(cardAnchor);
+  }
+
+  /* 扭蛋 */
+  function gachaHtml() {
+    const en = langEn;
+    let h = '';
+    if (gacha.idx >= 0) {
+      const s = GACHA[gacha.idx];
+      h += '<div class="gacha__slip"><span class="gacha__kind' + (s.prize ? ' gacha__kind--prize' : '') + '">' +
+        (s.prize ? (en ? '🎁 Prize capsule' : '🎁 奖品扭蛋') : (en ? '🎀 Cheer capsule' : '🎀 鼓励扭蛋')) +
+        '</span><div>' + escapeHtml(en ? s.en : s.cn) + '</div></div>';
+    } else {
+      h += '<p class="oc-note">' + (en
+        ? 'Turn the knob — the capsule drops, pops open, and out comes a slip.'
+        : '转一下手柄，胶囊掉出来、弹开，就给你一张纸条。') + '</p>';
+    }
+    h += '<div class="oc-actions"><button class="oc-btn" type="button" data-spin' + (gacha.spinning ? ' disabled' : '') + '>' +
+      (gacha.idx < 0 ? (en ? 'spin one' : '扭一个') : (en ? 'spin again' : '再扭一次')) + '</button></div>';
+    if (gacha.count > 1) {
+      h += '<p class="gacha__count">' + (en ? 'capsules opened: ' : '已经扭开 ' ) + gacha.count +
+        (en ? '' : ' 个') + '</p>';
+    }
+    return h;
+  }
+  function spinGacha() {
+    if (!cardAnchor || cardAnchor.id !== 'gacha' || gacha.spinning) return;
+    gacha.spinning = true;
+    cafe.interact('gacha');
+    const b = ocBody.querySelector('[data-spin]');
+    if (b) b.disabled = true;
+    if (viewer) viewer.spinCapsule();
+    else {
+      gacha.spinning = false;
+      gacha.idx = (Math.random() * GACHA.length) | 0;
+      gacha.count++;
+      renderCard(cardAnchor);
+    }
+  }
+
+  /* 卷轴：滑杆自由开合 */
+  function scrollHtml() {
+    const en = langEn;
+    const v = Math.round(cafe.scrollOpen * 100);
+    return '<div class="scroll__ctl"><div class="scroll__row"><span>' + (en ? 'rolled' : '卷起') + '</span>' +
+      '<input class="scroll__range" type="range" min="0" max="100" value="' + v + '" style="--fill:' + v + '%" aria-label="' +
+      (en ? 'unroll the scroll' : '卷轴开合') + '" />' +
+      '<span>' + (en ? 'unrolled' : '拉开') + '</span></div></div>' +
+      '<div class="oc-actions"><button class="oc-btn" type="button" data-scroll="1">' + (en ? 'unroll it all' : '全部拉开') +
+      '</button><button class="oc-btn oc-btn--ghost" type="button" data-scroll="0">' + (en ? 'roll it back' : '卷回去') +
+      '</button></div>';
+  }
+  function setScroll(o, fromRange) {
+    o = clamp(o, 0, 1);
+    cafe.setScrollOpen(o);
+    if (viewer) viewer.setScrollOpen(o);
+    const r = ocBody.querySelector('.scroll__range');
+    if (r) {
+      if (!fromRange) r.value = String(Math.round(o * 100));
+      r.style.setProperty('--fill', Math.round(o * 100) + '%');
+    }
+  }
+
+  ocBody.addEventListener('click', (e) => {
+    const a = cardAnchor;
+    if (!a) return;
+    const t = e.target;
+    if (t.closest('[data-wish]')) { addWish(); return; }
+    if (t.closest('[data-spin]')) { spinGacha(); return; }
+    if (t.closest('[data-play]')) { cafe.interact(a.id); if (viewer) viewer.hop(); return; }
+    if (t.closest('[data-goto-cards]')) { closeObjCard(); setTab('cards'); return; }
+    const sc = t.closest('[data-scroll]');
+    if (sc) setScroll(+sc.dataset.scroll, false);
+  });
+  ocBody.addEventListener('input', (e) => {
+    if (e.target.classList.contains('scroll__range')) setScroll(+e.target.value / 100, true);
+  });
+  ocBody.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && e.target.id === 'wishInput') { e.preventDefault(); addWish(); }
+  });
+  ocRefs.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-ref]');
+    if (!b || !ocRefs._refs) return;
+    openLightbox(ocRefs._refs, +b.dataset.ref);
+  });
+
+  /* ── 信：一个字一个字慢慢写出来 ───────────────────────── */
   let typeTimer = null;
   function stopTyping() {
     if (typeTimer) { clearInterval(typeTimer); typeTimer = null; }
   }
   function typeLetter(html) {
     stopTyping();
-    mBody.innerHTML = html;
-    const blocks = [...mBody.querySelectorAll('p, .q')];
+    ocBody.innerHTML = html;
+    const blocks = [...ocBody.querySelectorAll('p, .q')];
     if (!blocks.length) return;
     const full = blocks.map(el => el.textContent);
     blocks.forEach(el => { el.textContent = ''; el.style.visibility = 'hidden'; });
@@ -123,216 +423,174 @@
     }, 26);
   }
 
-  let currentAnchor = null;
-  function openModal(a, opts) {
-    opts = opts || {};
-    currentAnchor = a;
-    stopTyping();
-    if (opts.fx !== false) cafe.interact(a.id);
-    mIcon.textContent = a.icon;
-    mTitle.textContent = langEn && a.enName ? a.enName : a.cn;
-    mEn.textContent = a.en;
-    if (a.id === 'gacha') mBody.innerHTML = gachaHtml(drawStrip(langEn), langEn);
-    else if (a.id === 'wish') mBody.innerHTML = wishHtml();
-    else if (a.id === 'letter') typeLetter(langEn && a.htmlEn ? a.htmlEn : a.html);
-    else mBody.innerHTML = langEn && a.htmlEn ? a.htmlEn : a.html;
-    modal.hidden = false;
-    hotEls.forEach(h => h.el.classList.toggle('is-active', h.def.id === a.id));
-    document.body.style.overflow = 'hidden';
-    if (a.id === 'gacha') cafe.openCapsule();
+  /* ── 照片放大 ─────────────────────────────────────────── */
+  const lbImg = $('lightboxImg'), lbCap = $('lightboxCap'), lbPrev = $('lightboxPrev'), lbNext = $('lightboxNext');
+  let lbList = [], lbIdx = 0;
+  function showLb() {
+    const r = lbList[lbIdx];
+    lbImg.src = r.src;
+    lbCap.textContent = (langEn && r.capEn) || r.cap || '';
+    const multi = lbList.length > 1;
+    lbPrev.hidden = !multi;
+    lbNext.hidden = !multi;
   }
-  function closeModal() {
-    stopTyping();
-    modal.hidden = true;
-    currentAnchor = null;
-    hotEls.forEach(h => h.el.classList.remove('is-active'));
-    document.body.style.overflow = '';
+  function openLightbox(list, i) {
+    if (!list || !list.length) return;
+    lbList = list;
+    lbIdx = clamp(i, 0, list.length - 1);
+    showLb();
+    lightbox.hidden = false;
   }
-
-  /* ── 近景观察：点一下先凑近，物件自己转 360°，再动手 ───── */
-  const focusBar = document.getElementById('focusBar');
-  const focusIcon = document.getElementById('focusIcon');
-  const focusName = document.getElementById('focusName');
-  const focusHint = document.getElementById('focusHint');
-  const focusGo = document.getElementById('focusGo');
-  const focusBack = document.getElementById('focusBack');
-  let focusId = null;
-
-  const ACT_CN = { polaroid: '拍照', gacha: '扭一个', wish: '许愿' };
-  const ACT_EN = { polaroid: 'take a photo', gacha: 'spin one', wish: 'make a wish' };
-  const actText = (a) => (langEn ? ACT_EN[a.id] : ACT_CN[a.id]) || (langEn ? 'open card' : '打开卡片');
-  const hintText = () => (langEn ? 'drag to spin · 360° view' : '拖动旋转 · 360° 观察');
-
-  function enterFocus(a) {
-    focusId = a.id;
-    cafe.focus(a.id);
-    document.body.classList.add('is-focus');
-    hotLayer.classList.add('is-off');
-    focusIcon.textContent = a.icon;
-    focusName.textContent = langEn && a.enName ? a.enName : a.cn;
-    focusHint.textContent = hintText();
-    focusGo.textContent = actText(a);
-    focusBar.hidden = false;
+  function closeLightbox() {
+    if (lightbox.hidden) return;
+    lightbox.hidden = true;
+    lbImg.removeAttribute('src');
   }
-  function exitFocus() {
-    if (!focusId) return;
-    focusId = null;
-    cafe.unfocus();
-    document.body.classList.remove('is-focus');
-    focusBar.hidden = true;
+  function stepLb(d) {
+    if (lightbox.hidden || lbList.length < 2) return;
+    lbIdx = (lbIdx + d + lbList.length) % lbList.length;
+    showLb();
   }
-  focusBack.addEventListener('click', exitFocus);
-
-  /* 点物件本体 = 实际操作；点按钮 = 打开卡片 */
-  function performAction(id) {
-    if (id === 'polaroid') { openCamera(); return; }
-    if (id === 'gacha') { spinGacha(); return; }
-    cafe.interact(id);
-  }
-  focusGo.addEventListener('click', () => {
-    const a = anchors.find(x => x.id === focusId);
-    if (!a) return;
-    if (a.id === 'polaroid') { openCamera(); return; }
-    if (a.id === 'gacha') { spinGacha(); return; }
-    openModal(a, { fx: a.id !== 'wish' });
+  $('lightboxX').addEventListener('click', closeLightbox);
+  lbPrev.addEventListener('click', () => stepLb(-1));
+  lbNext.addEventListener('click', () => stepLb(1));
+  lightbox.addEventListener('click', (e) => {
+    if (e.target === lightbox || e.target.classList.contains('lightbox__fig')) closeLightbox();
   });
 
-  /* 扭蛋：摇柄转、胶囊掉、开壳，再给我一张纸条 */
-  let gachaTimer = 0;
-  function spinGacha() {
-    cafe.interact('gacha');
-    clearTimeout(gachaTimer);
-    gachaTimer = setTimeout(() => {
-      const a = anchors.find(x => x.id === 'gacha');
-      if (a) openModal(a, { fx: false });
-    }, 1350);
-  }
-
-  /* 点一个热点 = 先进入近景，不再直接弹卡片 */
-  function hit(a) {
-    if (focusId === a.id) { performAction(a.id); return; }
-    enterFocus(a);
-  }
-
-  /* ── 许愿：把愿望写到蛋糕顶上的小牌牌 ───────────────── */
-  const wishes = [];
-  function wishHtml() {
-    const t = langEn
-      ? { lead: 'Write a wish — it will appear on the little sign on top of the cake.',
-          ph: 'write down your wish…', add: 'write it on the sign',
-          empty: 'The sign on the cake is still blank. Write the first wish.' }
-      : { lead: '在蛋糕顶上的小牌牌写一句愿望吧，写完字就会出现在牌子上。',
-          ph: '写下你的愿望…', add: '写到牌子上',
-          empty: '蛋糕上的小牌子还是空的，写第一句愿望吧。' };
-    return '<p class="wish__lead">' + t.lead + '</p>' +
-      '<div class="wish__form"><input id="wishInput" maxlength="32" placeholder="' + t.ph + '" />' +
-      '<button type="button" data-wish>' + t.add + '</button></div>' +
-      (wishes.length
-        ? '<div class="wish__list">' + wishes.map((w, i) =>
-            '<div class="wish__item">' + (i === 0 ? '♡ ' : '· ') + escapeHtml(w) + '</div>').join('') + '</div>'
-        : '<div class="wish__empty">' + t.empty + '</div>');
-  }
-
-  modal.querySelectorAll('[data-close]').forEach(b => b.addEventListener('click', closeModal));
-  window.addEventListener('keydown', (e) => {
-    if (e.key !== 'Escape') return;
-    if (!modal.hidden) { closeModal(); return; }
-    if (!shot.hidden) return;
-    if (focusId) exitFocus();
-  });
-  mBody.addEventListener('click', (e) => {
-    if (e.target.closest('[data-repull]')) {
-      mBody.innerHTML = gachaHtml(drawStrip(langEn), langEn);
-      cafe.interact('gacha');
-      setTimeout(() => cafe.openCapsule(), 1250);
-    }
-    if (e.target.closest('[data-wish]')) {
-      const inp = document.getElementById('wishInput');
-      const v = inp && inp.value.trim();
-      if (!v) { if (inp) inp.focus(); return; }
-      wishes.unshift(v);
-      if (wishes.length > 5) wishes.pop();
-      cafe.setCakeWish(v);
-      mBody.innerHTML = wishHtml();
-      if (focusId === 'wish') {
-        focusHint.textContent = (langEn ? 'written on the sign · ' : '已写到牌子上 · ') + v;
-      }
-    }
+  /* ── 首页：点一下进门 ─────────────────────────────────── */
+  $('enterRoom').addEventListener('click', () => {
+    if (!home) return;
+    home = false;
+    document.body.classList.remove('is-home');
+    cafe.setEnter(1);
   });
 
-  /* ── scroll choreography ───────────────────────────────── */
-  const roomSect = document.getElementById('room');
-  let roomActive = false;
-
-  function onScroll() {
-    const vh = window.innerHeight;
-    const top = window.scrollY;
-
-    // hero fades once we leave the first screen
-    if (top > vh * 0.42) hero.classList.add('is-hidden');
-    else hero.classList.remove('is-hidden');
-
-    // 房间这一段是钉住的：进来之后它占满整屏，直到你想继续往下走
-    const roomTop = roomSect.offsetTop;
-    const roomEnd = roomTop + roomSect.offsetHeight;
-    roomActive = top > vh * 0.46 && top < roomEnd - vh * 0.92;
-    if (roomActive) roombar.classList.add('is-on');
-    else roombar.classList.remove('is-on');
-
-    // camera push-in follows how deep we are into the room
-    const p = Math.max(0, Math.min(1, (top - roomTop + vh * 0.15) / (roomSect.offsetHeight + vh * 0.1)));
-    cafe.setScroll(p);
-
-    // reveal blocks
-    document.querySelectorAll('.rv').forEach(el => {
-      const r = el.getBoundingClientRect();
-      if (r.top < vh * 0.86) el.classList.add('is-in');
-    });
+  /* ── 底部标签：房间 / 小卡 / 留言墙 ───────────────────── */
+  const tabBtns = [...document.querySelectorAll('#tabs [data-tab]')];
+  const panelCards = $('panelCards'), panelWall = $('panelWall');
+  function setTab(t) {
+    tab = t;
+    tabBtns.forEach(b => b.classList.toggle('is-on', b.dataset.tab === t));
+    panelCards.hidden = t !== 'cards';
+    panelWall.hidden = t !== 'wall';
+    document.body.classList.toggle('is-panel', t !== 'room');
+    if (t !== 'room') { stopTour(); exitFocus(); }
   }
-  window.addEventListener('scroll', onScroll, { passive: true });
+  tabBtns.forEach(b => b.addEventListener('click', () => setTab(b.dataset.tab)));
 
-  /* ── nav smooth scroll + active state ─────────────────── */
-  const navLinks = Array.from(document.querySelectorAll('.nav a'));
-  navLinks.forEach(a => {
-    a.addEventListener('click', (e) => {
-      e.preventDefault();
-      const t = document.getElementById(a.dataset.nav);
-      if (t) t.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    });
+  /* ── 右上角：演示 / 第一人称 ──────────────────────────── */
+  const modeTour = $('modeTour'), modeFp = $('modeFp');
+  function setFp(on) {
+    fpOn = on;
+    cafe.setMode(on ? 'fp' : 'room');
+    modeFp.classList.toggle('is-on', on);
+    roomHintText.textContent = roomHintCopy();
+    if (on) { stopTour(); exitFocus(); }
+  }
+  function startTour() {
+    setFp(false);
+    tourOn = true;
+    tourIdx = -1;
+    modeTour.classList.add('is-on');
+    nextTour();
+  }
+  function nextTour() {
+    if (!tourOn) return;
+    tourIdx++;
+    if (tourIdx >= anchors.length) { stopTour(true); return; }
+    enterFocus(anchors[tourIdx]);
+    tourTimer = setTimeout(nextTour, 3200);
+  }
+  function stopTour(exit) {
+    if (!tourOn) return;
+    tourOn = false;
+    clearTimeout(tourTimer);
+    modeTour.classList.remove('is-on');
+    if (exit) exitFocus();
+  }
+  modeTour.addEventListener('click', () => { if (tourOn) stopTour(true); else startTour(); });
+  modeFp.addEventListener('click', () => setFp(!fpOn));
+
+  /* ── 小卡：按住虚线撕开 ───────────────────────────────── */
+  const tear = $('tear');
+  const tearCard = tear.querySelector('.tear__card');
+  const tearGrip = $('tearGrip'), tearHint = $('tearHint'), tearReset = $('tearReset');
+  let tearP = 0, tearDone = false, tearDrag = null, tearRaf = 0;
+
+  const tearCopy = () => ({
+    idle: langEn ? 'Press the dotted line at the top and tear to the right' : '按住顶部的虚线，向右撕开',
+    drag: langEn ? 'keep tearing…' : '继续往右撕…',
+    soon: langEn ? 'almost there — let go!' : '快撕开了，松手！',
+    done: langEn ? 'Torn open — a line was hiding on the back.' : '撕开啦 · 背面藏着一句话',
   });
-  function markNav() {
-    const y = window.scrollY + window.innerHeight * 0.4;
-    navLinks.forEach(a => {
-      const t = document.getElementById(a.dataset.nav);
-      const on = t && y >= t.offsetTop && y < t.offsetTop + t.offsetHeight;
-      a.style.color = on ? 'var(--cream)' : '';
-      a.style.borderColor = on ? 'var(--red-deep)' : '';
-    });
+  function setTear(p, restX, dy) {
+    tearP = p;
+    const W = tearCard.clientWidth || 270;
+    const rx = restX || 0, ry = dy || 0;
+    tear.style.setProperty('--p', p.toFixed(4));
+    tear.style.setProperty('--z', p > 0.004 ? '7px' : '0px');
+    tear.style.setProperty('--dx', rx.toFixed(1) + 'px');
+    tear.style.setProperty('--dy', (ry * 0.6 + Math.abs(rx) * 0.08).toFixed(1) + 'px');
+    tear.style.setProperty('--a', (rx / W * 18).toFixed(2) + 'deg');
   }
-  window.addEventListener('scroll', markNav, { passive: true });
-
-  /* ── tear-off postcard ─────────────────────────────────── */
-  const postcard = document.getElementById('postcard');
-  const tearBtn = document.getElementById('tear');
-  let torn = false;
-  function updateTearLabel() {
-    tearBtn.textContent = torn ? (langEn ? 'opened' : '已拆开') : (langEn ? '✂ tear' : '✂ 撕开');
+  function tweenTear(to, dur, done) {
+    cancelAnimationFrame(tearRaf);
+    const from = tearP, t0 = performance.now();
+    const step = (now) => {
+      const k = Math.min(1, (now - t0) / dur);
+      const e = 1 - Math.pow(1 - k, 3);
+      setTear(from + (to - from) * e, 0, 0);
+      if (k < 1) tearRaf = requestAnimationFrame(step);
+      else if (done) done();
+    };
+    tearRaf = requestAnimationFrame(step);
   }
-  tearBtn.addEventListener('click', () => {
-    torn = true;
-    postcard.classList.add('is-torn');
-    updateTearLabel();
-    tearBtn.disabled = true;
-    tearBtn.style.background = 'var(--red)';
-    tearBtn.style.color = 'var(--cream)';
+  function finishTear() {
+    tearDone = true;
+    setTear(1, 0, 0);
+    tear.classList.add('is-done');
+    tearReset.hidden = false;
+    tearHint.textContent = tearCopy().done;
+  }
+  function resetTear() {
+    cancelAnimationFrame(tearRaf);
+    tearDrag = null;
+    tearDone = false;
+    tear.classList.remove('is-done');
+    tearReset.hidden = true;
+    setTear(0, 0, 0);
+    tearHint.textContent = tearCopy().idle;
+  }
+  tearCard.addEventListener('pointerdown', (e) => {
+    if (tearDone || e.target.closest('.tear__grip')) return;
+    cancelAnimationFrame(tearRaf);
+    tearDrag = { id: e.pointerId, x: e.clientX, y: e.clientY, p0: tearP };
+    try { tearCard.setPointerCapture(e.pointerId); } catch (_) { /* 合成事件 */ }
   });
+  // 拖到卡片外面松手也要算数，所以监听挂在 window 上（指针事件会冒泡上来）
+  window.addEventListener('pointermove', (e) => {
+    if (!tearDrag || e.pointerId !== tearDrag.id) return;
+    const W = tearCard.clientWidth || 270;
+    const dx = e.clientX - tearDrag.x, dy = e.clientY - tearDrag.y;
+    const p = clamp(tearDrag.p0 + dx / W, 0, 1);
+    setTear(p, dx - (p - tearDrag.p0) * W, dy);
+    const c = tearCopy();
+    tearHint.textContent = p > 0.55 ? c.soon : c.drag;
+  });
+  function endTearDrag(e) {
+    if (!tearDrag || (e && e.pointerId !== tearDrag.id)) return;
+    tearDrag = null;
+    if (tearP > 0.55) tweenTear(1, 220, finishTear);
+    else tweenTear(0, 260, () => { tearHint.textContent = tearCopy().idle; });
+  }
+  window.addEventListener('pointerup', endTearDrag);
+  window.addEventListener('pointercancel', endTearDrag);
+  tearGrip.addEventListener('click', () => { if (!tearDone) tweenTear(1, 620, finishTear); });
+  tearReset.addEventListener('click', resetTear);
 
-  /* ── guestbook ─────────────────────────────────────────── */
-  const wall = document.getElementById('wallGrid');
-  const gbook = document.getElementById('gbook');
-  const gname = document.getElementById('gname');
-  const gmsg  = document.getElementById('gmsg');
-
+  /* ── 留言墙 ───────────────────────────────────────────── */
+  const wall = $('wallGrid'), gbook = $('gbook'), gname = $('gname'), gmsg = $('gmsg');
   const seedsCn = [
     { n: '妈妈',   m: '今年你又长大一岁，妈妈少操一点心，多骄傲一点。', e: '🌷' },
     { n: '小鹿',   m: '每年都想给你写点什么，今年先写：别太懂事。',     e: '🦌' },
@@ -349,121 +607,107 @@
     { n: 'Aze',        m: 'Happy birthday — and happy every day that is not your birthday too.', e: '🎈' },
     { n: 'Little Fish', m: 'Coffee is on me. And do not fight me for the cake.', e: '🐟' },
   ];
-
   const userNotes = [];
-  function noteEl(n, m, e, seed, i) {
+  function noteEl(n, m, e, isNew) {
     const el = document.createElement('article');
-    el.className = 'note rv' + (seed ? ' rv-d' + ((i % 3) + 1) : '');
-    el.innerHTML =
-      '<p class="note__msg">' + escapeHtml(m) + '</p>' +
+    el.className = 'note' + (isNew ? ' is-new' : '');
+    el.innerHTML = '<p class="note__msg">' + escapeHtml(m) + '</p>' +
       '<p class="note__by"><span class="note__emoji">' + e + '</span>' + escapeHtml(n) + '</p>';
     return el;
   }
-  function renderNotes() {
+  function renderNotes(justAdded) {
     wall.innerHTML = '';
-    userNotes.forEach(x => wall.appendChild(noteEl(x.n, x.m, x.e, false, 0)));
-    (langEn ? seedsEn : seedsCn).forEach((s, i) => wall.appendChild(noteEl(s.n, s.m, s.e, true, i)));
-    requestAnimationFrame(() => {
-      wall.querySelectorAll('.note').forEach(el => el.classList.add('is-in'));
-    });
+    userNotes.forEach((x, i) => wall.appendChild(noteEl(x.n, x.m, x.e, justAdded && i === 0)));
+    (langEn ? seedsEn : seedsCn).forEach(s => wall.appendChild(noteEl(s.n, s.m, s.e, false)));
   }
-  function addNote(n, m, e) {
-    userNotes.unshift({ n, m, e });
-    renderNotes();
-  }
-  function escapeHtml(s) {
-    return String(s).replace(/[&<>"']/g, c =>
-      ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-  }
-
-  renderNotes();
-
+  renderNotes(false);
   gbook.addEventListener('submit', (e) => {
     e.preventDefault();
     const n = gname.value.trim() || (langEn ? 'an anonymous friend' : '一位匿名朋友');
     const m = gmsg.value.trim();
     if (!m) { gmsg.focus(); return; }
-    addNote(n, m, '🎀');
+    userNotes.unshift({ n, m, e: '🎀' });
+    renderNotes(true);
     gname.value = ''; gmsg.value = '';
     gmsg.blur();
   });
 
-  /* add reveal classes to static blocks */
-  document.querySelectorAll('.sect__head, .roomcopy, .cardwrap, .gbook').forEach((el, i) => {
-    el.classList.add('rv');
-    if (i % 3 === 1) el.classList.add('rv-d1');
-    if (i % 3 === 2) el.classList.add('rv-d2');
-  });
+  /* ── 拍立得：点开直接就是相机 ─────────────────────────── */
+  const shotVideo = $('shotVideo'), shotHint = $('shotHint'), shotGo = $('shotGo'), shotCancel = $('shotCancel');
+  const shotDone = $('shotDone'), shotImg = $('shotImg'), shotDoneHint = $('shotDoneHint');
+  const shotDownload = $('shotDownload'), shotRetake = $('shotRetake'), shotKeep = $('shotKeep');
+  let camStream = null, shotTimer = 0, camState = 'idle';   // idle | opening | ready | fail | done
 
-  /* ── 拍立得：真的去要相机 ─────────────────────────────── */
-  const shot = document.getElementById('shot');
-  const shotVideo = document.getElementById('shotVideo');
-  const shotHint = document.getElementById('shotHint');
-  const shotGo = document.getElementById('shotGo');
-  const shotCancel = document.getElementById('shotCancel');
-  const shotDone = document.getElementById('shotDone');
-  const shotImg = document.getElementById('shotImg');
-  const shotDoneHint = document.getElementById('shotDoneHint');
-  const shotDownload = document.getElementById('shotDownload');
-  const shotRetake = document.getElementById('shotRetake');
-  const shotKeep = document.getElementById('shotKeep');
-  let camStream = null, shotCloseTimer = 0;
-
+  function shotCopy() {
+    return langEn
+      ? { opening: 'opening the camera…', ready: 'line up the shot · press the red shutter',
+          fail: 'No camera permission? That is all right — the photo wall is saved for you.',
+          done: 'the polaroid rolled out — yours to keep', dl: 'download photo', again: 'retake', keep: 'done' }
+      : { opening: '正在打开相机…', ready: '对准镜头 · 按下红色快门',
+          fail: '没有相机权限也没关系，照片墙一直给你留着',
+          done: '拍立得吐出来了，照片归你', dl: '下载照片', again: '重拍', keep: '完成' };
+  }
+  function paintShot() {
+    const c = shotCopy();
+    if (camState === 'opening') shotHint.textContent = c.opening;
+    else if (camState === 'ready') shotHint.textContent = c.ready;
+    else if (camState === 'fail') shotHint.textContent = c.fail;
+    if (!shotDone.hidden) {
+      shotDoneHint.textContent = c.done;
+      shotDownload.textContent = c.dl;
+      shotRetake.textContent = c.again;
+      shotKeep.textContent = c.keep;
+    }
+  }
   function resetShotResult() {
     shotDone.hidden = true;
     shotImg.removeAttribute('src');
   }
-
   async function startCamera() {
+    camState = 'opening';
     shotGo.disabled = true;
-    shotHint.textContent = langEn ? 'opening the camera…' : '正在打开相机…';
+    paintShot();
     try {
       if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) throw new Error('no camera api');
       camStream = await navigator.mediaDevices.getUserMedia({
         video: { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 960 } },
         audio: false,
       });
-      if (shot.hidden) {   // 等授权的时候已经关掉了
+      if (shot.hidden) {             // 等授权的时候已经关掉了
         camStream.getTracks().forEach(t => t.stop());
         camStream = null;
         return;
       }
       shotVideo.srcObject = camStream;
       await shotVideo.play();
-      shotHint.textContent = langEn ? 'line up the shot · press the red shutter' : '对准镜头 · 按下红色快门';
+      camState = 'ready';
       shotGo.disabled = false;
+      paintShot();
     } catch (err) {
-      shotHint.textContent = langEn
-        ? 'No camera permission? That is all right — the photo wall is saved for you.'
-        : '没有相机权限也没关系，照片墙一直给你留着';
+      camState = 'fail';
       shotGo.disabled = true;
-      shotCloseTimer = setTimeout(closeCamera, 2400);
+      paintShot();
+      shotTimer = setTimeout(closeCamera, 2400);
     }
   }
-
-  /* 点拍立得就直接开相机：不再先弹一张说明卡片 */
   async function openCamera() {
     if (!shot.hidden) return;
     shot.hidden = false;
     resetShotResult();
-    document.body.style.overflow = 'hidden';
     await startCamera();
   }
-
   function stopStream() {
     if (camStream) { camStream.getTracks().forEach(t => t.stop()); camStream = null; }
     shotVideo.srcObject = null;
   }
-
   function closeCamera() {
-    clearTimeout(shotCloseTimer);
+    clearTimeout(shotTimer);
     shot.hidden = true;
     shot.classList.remove('is-flash');
-    document.body.style.overflow = '';
+    camState = 'idle';
     stopStream();
     resetShotResult();
   }
-
   function shoot() {
     if (!camStream) return;
     const vw = shotVideo.videoWidth || 640;
@@ -496,9 +740,10 @@
     cafe.setPolaroidPhoto(cv);
     cafe.ejectPhoto();
     const url = cv.toDataURL('image/png');
+    lastShot = url;
 
     shot.classList.add('is-flash');
-    shotCloseTimer = setTimeout(() => {
+    shotTimer = setTimeout(() => {
       shot.classList.remove('is-flash');
       stopStream();
       const p2 = n => String(n).padStart(2, '0');
@@ -507,81 +752,50 @@
       shotDownload.href = url;
       shotDownload.download = 'kaka-polaroid-' + d.getFullYear() + p2(d.getMonth() + 1) + p2(d.getDate()) +
         '-' + p2(d.getHours()) + p2(d.getMinutes()) + p2(d.getSeconds()) + '.png';
-      shotDownload.textContent = langEn ? 'download photo' : '下载照片';
-      shotRetake.textContent = langEn ? 'retake' : '重拍';
-      shotKeep.textContent = langEn ? 'done' : '完成';
-      shotDoneHint.textContent = langEn ? 'the polaroid rolled out — yours to keep' : '拍立得吐出来了，照片归你';
+      camState = 'done';
       shotDone.hidden = false;
+      paintShot();
     }, 480);
   }
-
   shotGo.addEventListener('click', shoot);
   shotCancel.addEventListener('click', closeCamera);
   shotKeep.addEventListener('click', closeCamera);
   shotRetake.addEventListener('click', () => {
-    clearTimeout(shotCloseTimer);
+    clearTimeout(shotTimer);
     resetShotResult();
     startCamera();
   });
+
+  /* ── 键盘 ─────────────────────────────────────────────── */
   window.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && !shot.hidden) closeCamera();
-  });
-
-  /* ── 直接点 3D 物件本体 ───────────────────────────────── */
-  let downX = 0, downY = 0, downT = 0;
-  canvas.addEventListener('pointerdown', (e) => {
-    downX = e.clientX; downY = e.clientY; downT = Date.now();
-  });
-  window.addEventListener('pointerup', (e) => {
-    if (!roomActive && !focusId) return;
-    if (e.target.closest && e.target.closest('.hot, .modal, .tools')) return;
-    if (Math.abs(e.clientX - downX) > 8 || Math.abs(e.clientY - downY) > 8) return;
-    if (Date.now() - downT > 500) return;
-
-    // 先看是不是正好点在某个小光点上（这样不会被后面的物件抢走）
-    let id = null, nd = 18;
-    for (const a of anchors) {
-      const p = cafe.project(a.pos);
-      if (!p.visible) continue;
-      const d = Math.hypot(p.x - e.clientX, p.y - e.clientY);
-      if (d < nd) { nd = d; id = a.id; }
+    if (e.key === 'Escape') {
+      if (!lightbox.hidden) { closeLightbox(); return; }
+      if (!shot.hidden) { closeCamera(); return; }
+      if (!objcard.hidden) { closeObjCard(); return; }
+      if (focusId) { stopTour(); exitFocus(); }
+      return;
     }
-    // 否则点 3D 模型本体
-    if (!id) id = cafe.pick(e.clientX, e.clientY);
-    // 再退一步：离得最近的那个也算（手抖也能点中）
-    if (!id) {
-      let bd = 36;
-      for (const a of anchors) {
-        const p = cafe.project(a.pos);
-        if (!p.visible) continue;
-        const d = Math.hypot(p.x - e.clientX, p.y - e.clientY);
-        if (d < bd) { bd = d; id = a.id; }
-      }
-    }
-    if (!id) return;
-    const a = anchors.find(x => x.id === id);
-    if (!a) return;
-    // 近景里再点同一个物件 = 直接操作；点别处 = 换一个近景
-    if (focusId === id) performAction(id);
-    else enterFocus(a);
+    if (e.key === 'ArrowLeft') stepLb(-1);
+    if (e.key === 'ArrowRight') stepLb(1);
   });
 
-  /* ── 右下角控制条 ─────────────────────────────────────── */
+  /* ── 中 / EN ──────────────────────────────────────────── */
   const EN_COPY = {
-    '.hero__kicker': 'a birthday gift for kaka · a little cafe that opens today only',
-    '.hero__sub': 'Birthday Cafe <i>·</i> open today only',
-    '.hero__scroll span:last-child': 'scroll down, make a wish',
-    '#room .sect__title': 'Ten little secrets hide in the room',
-    '#room .sect__en': 'click anything that glows',
-    '.roomcopy p': '🐻 blew up every balloon, 🐇 wound the lights three times.<br />They hid what they wanted to say in every corner of this room.',
-    '[data-nav="room"]': 'room',
-    '[data-nav="cards"]': 'cards',
-    '[data-nav="wall"]': 'wall',
-    '.roombar__hint': '<span class="roombar__dot"></span>drag to look around <i>·</i> click the glowing things',
-    '#cards .sect__title': 'Tear a little card open',
-    '#wall .sect__title': 'Guestbook wall',
-    '.postcard__quote': '“A birthday isn\'t about getting older,<br />it\'s about getting one more year.”',
-    '.postcard__sign': '— Bear &amp; Rabbit',
+    '.hero__kicker': 'a birthday gift for kaka <span>·</span> a little cafe that opens today only',
+    '.enter__txt': 'enter the room',
+    '.home__hint': 'one click and you are in · no scrolling',
+    '.topbar__sub': 'Birthday Cafe <i>·</i> open today only',
+    '#modeTour': 'tour',
+    '#modeFp': 'first-person',
+    '[data-tab="room"] span': 'room',
+    '[data-tab="cards"] span': 'cards',
+    '[data-tab="wall"] span': 'wall',
+    '#panelCards .sect__title': 'Tear one card open',
+    '#panelWall .sect__title': 'Guestbook wall',
+    '.tear__quote': '“A birthday isn\'t about getting older,<br />it\'s about getting one more year.”',
+    '.tear__sign': '— Bear &amp; Rabbit',
+    '.tear__grip': '✂ tear',
+    '.tear__reset': 'stick it back and tear again',
     '.gbook__submit': 'pin it up',
     '.end__line': 'Open today only — just for you.',
     '.loader__label': 'opening up…',
@@ -598,54 +812,40 @@
       const el = document.querySelector(k);
       if (el) el.innerHTML = en ? EN_COPY[k] : CN_COPY[k];
     });
+    backText.textContent = en ? 'back to room' : '返回房间';
+    roomHintText.textContent = roomHintCopy();
     gname.placeholder = en ? 'your name' : '你的名字';
     gmsg.placeholder = en ? 'leave a little note…' : '写一句想说的话…';
-    updateTearLabel();
-    renderNotes();
-    if (currentAnchor && !modal.hidden) openModal(currentAnchor, { fx: false });
-    // 近景操作条跟着换语言
-    if (focusId) {
-      const a = anchors.find(x => x.id === focusId);
-      if (a) {
-        focusName.textContent = en && a.enName ? a.enName : a.cn;
-        focusHint.textContent = hintText();
-        focusGo.textContent = actText(a);
-      }
-    }
-    // 相机结果页也换语言
-    if (!shotDone.hidden) {
-      shotDoneHint.textContent = en ? 'the polaroid rolled out — yours to keep' : '拍立得吐出来了，照片归你';
-      shotDownload.textContent = en ? 'download photo' : '下载照片';
-      shotRetake.textContent = en ? 'retake' : '重拍';
-      shotKeep.textContent = en ? 'done' : '完成';
-    }
+    tearHint.textContent = tearDone ? tearCopy().done : tearCopy().idle;
+    ocHint.textContent = en ? 'drag to rotate · scroll to zoom' : '拖动旋转 · 滚轮缩放';
+    renderNotes(false);
+    if (focusId) { const a = byId(focusId); if (a) showSay(a); }
+    if (cardAnchor) { ocTitle.textContent = nameOf(cardAnchor); renderCard(cardAnchor); }
+    paintShot();
     document.documentElement.lang = en ? 'en' : 'zh-CN';
   }
 
-  function burst() {
-    const emojis = ['🐻', '🐇', '🎈', '🎂', '🎀', '💌', '✨'];
-    for (let i = 0; i < 16; i++) {
-      const s = document.createElement('span');
-      s.className = 'confetti';
-      s.textContent = emojis[i % emojis.length];
-      s.style.left = (50 + (Math.random() - 0.5) * 48) + 'vw';
-      s.style.animationDelay = (Math.random() * 0.5) + 's';
-      s.style.fontSize = (18 + Math.random() * 26) + 'px';
-      document.body.appendChild(s);
-      setTimeout(() => s.remove(), 3800);
-    }
-  }
-
+  /* ── 右下角控制条 ─────────────────────────────────────── */
   let night = false, fsStep = 0;
-  document.getElementById('tools').addEventListener('click', (e) => {
+  const toolsEl = $('tools');
+  const narrowMQ = window.matchMedia('(max-width: 560px)');
+  toolsEl.addEventListener('click', (e) => {
     const b = e.target.closest('.tool');
     if (!b) return;
     const k = b.dataset.tool;
+    if (k === 'more') {
+      toolsEl.classList.toggle('is-open');
+      b.setAttribute('aria-expanded', toolsEl.classList.contains('is-open') ? 'true' : 'false');
+      return;
+    }
+    if (narrowMQ.matches) {
+      toolsEl.classList.remove('is-open');
+      toolsEl.querySelector('.tools__toggle').setAttribute('aria-expanded', 'false');
+    }
     if (k === 'lang') {
-      langEn = !langEn;
+      applyLang(!langEn);
       b.textContent = langEn ? '中' : 'EN';
       b.classList.toggle('is-on', langEn);
-      applyLang(langEn);
     } else if (k === 'night') {
       night = !night;
       cafe.setNight(night);
@@ -659,106 +859,220 @@
     } else if (k === 'emoji') {
       burst();
     } else if (k === 'reset') {
+      stopTour();
       exitFocus();
       cafe.resetView();
     }
   });
+  // 点工具条以外的地方，把展开的工具条收起来
+  document.addEventListener('pointerdown', (e) => {
+    if (!toolsEl.classList.contains('is-open')) return;
+    if (toolsEl.contains(e.target)) return;
+    toolsEl.classList.remove('is-open');
+    toolsEl.querySelector('.tools__toggle').setAttribute('aria-expanded', 'false');
+  });
 
-  /* ── hotspot projection loop ───────────────────────────── */
-  /* The halo stays pinned to the 3D object; the label above it slides
-     up/down when two secrets would otherwise overlap. */
-  const _placed = [];
+  /* 点 ✨：小星星 / 小爱心 / 雪花从上方落下（预渲染柔光精灵 + 三档景深） */
+  function burst() {
+    const cv = document.createElement('canvas');
+    cv.className = 'fx-canvas';
+    document.body.appendChild(cv);
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const W = window.innerWidth, H = window.innerHeight;
+    cv.width = W * dpr; cv.height = H * dpr;
+    cv.style.width = W + 'px'; cv.style.height = H + 'px';
+    const g2 = cv.getContext('2d');
+    g2.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-  function updateHotspots() {
+    const PAL = {
+      star: ['#ffe9c2', '#ffd489', '#fff7e8'],
+      heart: ['#ff9eb4', '#e0344a', '#ffc6d2'],
+      snow: ['#ffffff', '#fff3e4', '#ffe7d2'],
+    };
+    const SPR = {}, SS = 128;
+    function sprite(kind, color) {
+      const key = kind + color;
+      if (SPR[key]) return SPR[key];
+      const c = document.createElement('canvas');
+      c.width = c.height = SS;
+      const g = c.getContext('2d');
+      const cx = SS / 2, r = SS * 0.3;
+      const halo = g.createRadialGradient(cx, cx, 0, cx, cx, SS * 0.5);
+      halo.addColorStop(0, color);
+      halo.addColorStop(.28, color + '99');
+      halo.addColorStop(1, 'rgba(0,0,0,0)');
+      g.fillStyle = halo;
+      g.fillRect(0, 0, SS, SS);
+      g.translate(cx, cx);
+      const body = g.createRadialGradient(0, -r * .25, r * .1, 0, 0, r * 1.05);
+      body.addColorStop(0, '#ffffff');
+      body.addColorStop(.35, color);
+      body.addColorStop(1, color);
+      g.fillStyle = body; g.strokeStyle = color;
+      if (kind === 'star') {
+        g.beginPath();
+        for (let i = 0; i < 10; i++) {
+          const rr = i % 2 ? r * .42 : r;
+          const a = (i / 10) * Math.PI * 2 - Math.PI / 2;
+          const x = Math.cos(a) * rr, y = Math.sin(a) * rr;
+          i ? g.lineTo(x, y) : g.moveTo(x, y);
+        }
+        g.closePath(); g.fill();
+        g.beginPath(); g.arc(0, 0, r * .16, 0, 7);
+        g.fillStyle = '#fffdf6'; g.fill();
+      } else if (kind === 'heart') {
+        g.beginPath();
+        g.moveTo(0, r * .95);
+        g.bezierCurveTo(-r * 1.65, -r * .35, -r * .45, -r * 1.4, 0, -r * .42);
+        g.bezierCurveTo(r * .45, -r * 1.4, r * 1.65, -r * .35, 0, r * .95);
+        g.closePath(); g.fill();
+        g.beginPath(); g.ellipse(-r * .4, -r * .45, r * .16, r * .1, -0.6, 0, 7);
+        g.fillStyle = 'rgba(255,255,255,.85)'; g.fill();
+      } else {
+        g.lineWidth = SS * 0.028; g.lineCap = 'round';
+        for (let i = 0; i < 6; i++) {
+          const a = i * Math.PI / 3;
+          const x = Math.cos(a), y = Math.sin(a);
+          g.beginPath(); g.moveTo(0, 0); g.lineTo(x * r, y * r); g.stroke();
+          for (const da of [.6, -.6]) {
+            g.beginPath();
+            g.moveTo(x * r * .52, y * r * .52);
+            g.lineTo(x * r * .52 + Math.cos(a + da) * r * .3, y * r * .52 + Math.sin(a + da) * r * .3);
+            g.stroke();
+          }
+        }
+      }
+      SPR[key] = c;
+      return c;
+    }
+
+    /* 远 / 中 / 近三档，大小、速度、透明度都不同，才有空气感 */
+    const LAYERS = [
+      { n: 46, size: [4, 9],   alpha: [.35, .55], vy: [42, 68] },
+      { n: 54, size: [7, 13],  alpha: [.60, .82], vy: [66, 100] },
+      { n: 34, size: [11, 20], alpha: [.85, 1],   vy: [92, 138] },
+    ];
+    const parts = [];
+    LAYERS.forEach((L) => {
+      for (let i = 0; i < L.n; i++) {
+        const kind = Math.random() < .48 ? 'star' : (Math.random() < .55 ? 'heart' : 'snow');
+        const pal = PAL[kind];
+        parts.push({
+          kind, color: pal[i % pal.length],
+          x: Math.random() * (W + 140) - 70,
+          y: -10 - Math.random() * 120,
+          size: L.size[0] + Math.random() * (L.size[1] - L.size[0]),
+          vy: L.vy[0] + Math.random() * (L.vy[1] - L.vy[0]),
+          alpha: L.alpha[0] + Math.random() * (L.alpha[1] - L.alpha[0]),
+          swayA: 10 + Math.random() * 46,
+          swayF: .45 + Math.random() * 1.05,
+          ph: Math.random() * Math.PI * 2,
+          rot: Math.random() * Math.PI * 2,
+          rv: (Math.random() - .5) * 1.2,
+          delay: Math.random() * 1.4,
+          life: 8 + Math.random() * 4,
+        });
+      }
+    });
+    const t0 = performance.now();
+    function frame(now) {
+      const t = (now - t0) / 1000;
+      g2.clearRect(0, 0, W, H);
+      let alive = false;
+      for (const p of parts) {
+        const tt = t - p.delay;
+        if (tt < 0) { alive = true; continue; }
+        const y = p.y + p.vy * tt;
+        if (y > H + 80 || tt > p.life) continue;
+        alive = true;
+        const x = p.x + Math.sin(tt * p.swayF + p.ph) * p.swayA + Math.sin(t * .5) * 12;
+        const fadeIn = Math.min(1, tt / .6);
+        const fadeOut = Math.min(1, (p.life - tt) / 1.4);
+        const tw = .8 + .2 * Math.sin(tt * 2.4 + p.ph);
+        g2.save();
+        g2.translate(x, y);
+        g2.rotate(p.rot + p.rv * tt);
+        g2.globalAlpha = p.alpha * fadeIn * fadeOut * tw;
+        g2.drawImage(sprite(p.kind, p.color),
+          -p.size * 1.15, -p.size * 1.15, p.size * 2.3, p.size * 2.3);
+        g2.restore();
+      }
+      if (alive) requestAnimationFrame(frame);
+      else cv.remove();
+    }
+    requestAnimationFrame(frame);
+  }
+
+  /* ── 每帧：热点 / 气泡 / 药丸 跟着 3D 物件走 ──────────── */
+  const _drop = new THREE.Vector3();
+  function updateHud() {
     const w = canvas.clientWidth, h = canvas.clientHeight;
+    const inRoom = !home && tab === 'room';
+    const off = !inRoom || !!focusId;
+    if (hotLayer.classList.contains('is-off') !== off) hotLayer.classList.toggle('is-off', off);
 
-    // labels only live inside the pinned room (and hide in close-up)
-    const off = !roomActive || !!focusId;
-    if (hotLayer.classList.contains('is-off') !== off) {
-      hotLayer.classList.toggle('is-off', off);
-    }
-    if (off) {
-      for (const it of hotEls) it.el.style.opacity = '0';
-      return;
-    }
-
-    const list = [];
-
-    for (let i = 0; i < hotEls.length; i++) {
-      const { el, def } = hotEls[i];
-      const p = cafe.project(def.pos);
-      const on = p.visible && p.x > -60 && p.x < w + 60 && p.y > -40 && p.y < h + 40;
-      if (!on) {
-        el.style.opacity = '0';
-        continue;
+    if (!off) {
+      for (const it of hotEls) {
+        const p = cafe.project(it.a.pos);
+        const on = p.visible && p.x > -40 && p.x < w + 40 && p.y > -40 && p.y < h + 40;
+        it.el.style.opacity = on ? '1' : '0';
+        if (on) {
+          it.el.style.transform = 'translate(' + p.x.toFixed(1) + 'px,' + p.y.toFixed(1) + 'px)';
+          it.el.style.zIndex = String(1000 - Math.round(p.depth * 100));
+        }
       }
-      list.push({ el, tag: hotEls[i].tag, def, x: p.x, y: p.y, depth: p.depth });
     }
 
-    // nearest first, so the closest secret wins the spot it wants
-    list.sort((a, b) => a.depth - b.depth);
+    if (!focusId || !objcard.hidden) return;
+    const a = byId(focusId);
+    if (!a) return;
+    const p = cafe.project(a.pos);
+    const shown = p.visible ? '1' : '0';
+    bubble.style.opacity = shown;
+    actPill.style.opacity = shown;
+    if (!p.visible) return;
 
-    const HALF_W = 44, LABEL_H = 42, GAP = 10;
-    _placed.length = 0;
+    // 气泡在物件上方（夹在顶栏和标签之间）
+    const bw = bubble.offsetWidth || 200, bh = bubble.offsetHeight || 52;
+    const bx = clamp(p.x, bw / 2 + 10, w - bw / 2 - 10);
+    const by = clamp(p.y - (a.lift || 0), 76 + bh, h - 130);
+    bubble.style.left = bx.toFixed(1) + 'px';
+    bubble.style.top = by.toFixed(1) + 'px';
 
-    for (const it of list) {
-      // the label sits above its anchor; --d is how far it gets pushed.
-      // `lift` raises it further so tall mascots keep their faces clear.
-      const lift = it.def.lift || 0;
-      let d = lift;
-      for (let attempt = 0; attempt < 10; attempt++) {
-        const ly = it.y - 13 - d - LABEL_H;
-        if (ly < 8) { d = lift; break; }
-        const hit = _placed.find(r =>
-          Math.abs(r.x - it.x) < HALF_W * 2 &&
-          Math.abs(r.y - ly) < LABEL_H + GAP);
-        if (!hit) break;
-        d += LABEL_H + GAP;
-      }
-
-      // keep the tag on screen: slide it sideways and stretch the stem
-      let tx = 0;
-      const half = (it.tag.offsetWidth || 70) / 2 + 6;
-      if (it.x + half > w - 4) tx = (w - 4 - half) - it.x;
-      else if (it.x - half < 4) tx = (4 + half) - it.x;
-
-      it.el.style.setProperty('--d', d.toFixed(0) + 'px');
-      it.el.style.setProperty('--tx', tx.toFixed(1) + 'px');
-      it.el.style.opacity = '1';
-      it.el.style.transform =
-        'translate(-50%,-50%) translate(' + it.x.toFixed(1) + 'px,' + it.y.toFixed(1) + 'px)';
-      it.el.style.zIndex = String(1000 - Math.round(it.depth * 100));
-      _placed.push({ x: it.x + tx, y: it.y - 13 - d - LABEL_H });
-    }
+    // 药丸在物件下方
+    _drop.set(a.pos.x, a.pos.y - (a.drop || 0.5), a.pos.z);
+    const q = cafe.project(_drop);
+    const pw = actPill.offsetWidth || 210, ph = actPill.offsetHeight || 44;
+    const px = clamp(q.x, pw / 2 + 10, w - pw / 2 - 10);
+    const py = clamp(q.y, 96 + ph / 2, h - 92 - ph / 2);
+    actPill.style.left = px.toFixed(1) + 'px';
+    actPill.style.top = Math.max(py, by + 18 + ph / 2).toFixed(1) + 'px';
   }
 
   /* ── main loop ─────────────────────────────────────────── */
   let framesDrawn = 0;
   function loop() {
     cafe.update();
-    updateHotspots();
+    updateHud();
     framesDrawn++;
     if (framesDrawn === 3) loader.classList.add('is-gone');
     requestAnimationFrame(loop);
   }
 
-  /* the room is up as soon as the first frames are drawn —
-     fonts may still be swapping in, they don't gate the scene */
+  /* 房间画出来就算开门，字体慢一点也不等它 */
   let booted = false;
   function boot() {
     if (booted) return;
     booted = true;
-    onScroll(); markNav();
     loop();
     setTimeout(() => loader.classList.add('is-gone'), 2200);
   }
   if (document.fonts && document.fonts.ready) {
     document.fonts.ready.then(() => setTimeout(boot, 120));
-    setTimeout(boot, 700); // fallback
+    setTimeout(boot, 700);
   } else {
     setTimeout(boot, 200);
   }
 
-  /* re-project on resize */
-  window.addEventListener('resize', () => { cafe.resize(); onScroll(); });
+  window.addEventListener('resize', () => cafe.resize());
 })();

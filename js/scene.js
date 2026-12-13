@@ -173,16 +173,45 @@
   }
   /* 照片材质：图片解码完成前先显示暖白底，加载成功再贴上照片
      （避免空纹理被渲染成一块黑） */
+  const photoMats = Object.create(null);
+  const photoUsers = Object.create(null);
+  const photoClones = Object.create(null);
   function photoMat(name) {
+    if (photoMats[name]) return photoMats[name];
     const mat = new THREE.MeshBasicMaterial({ color: 0xf6ecdd });
+    mat.userData = { photoName: name };
+    photoMats[name] = mat;
     fileLoader.load('assets/' + name + '?v=4', (tex) => {
       tex.colorSpace = THREE.SRGBColorSpace;
       tex.anisotropy = 8;
+      const img = tex.image;
+      const ar = img && img.width && img.height ? img.width / img.height : 1;
+      (photoUsers[name] || []).forEach(mesh => coverUV(mesh, ar));
       mat.map = tex;
       mat.color.set(0xffffff);
       mat.needsUpdate = true;
+      (photoClones[name] || []).forEach(m => {
+        m.map = tex; m.color.set(0xffffff); m.needsUpdate = true;
+      });
     });
     return mat;
+  }
+  /* 按 cover 方式裁切 UV：照片比例和画框不一样时不会被拉变形 */
+  function coverUV(mesh, ar) {
+    const uv = mesh.geometry.attributes.uv;
+    const box = mesh.userData.pw / mesh.userData.ph;
+    let su = 1, sv = 1;
+    if (ar > box) su = box / ar; else sv = ar / box;
+    for (let i = 0; i < uv.count; i++) {
+      uv.setXY(i, 0.5 + (uv.getX(i) - 0.5) * su, 0.5 + (uv.getY(i) - 0.5) * sv);
+    }
+    uv.needsUpdate = true;
+  }
+  function photoMesh(name, w, h) {
+    const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), photoMat(name));
+    m.userData.pw = w; m.userData.ph = h;
+    (photoUsers[name] = photoUsers[name] || []).push(m);
+    return m;
   }
 
   /* ── mesh helpers ──────────────────────────────────────── */
@@ -295,6 +324,65 @@
     return g;
   }
 
+  /* ── 椰子宝宝：圆椰子身体 + 切开的白色果肉 + 吸管 + 大眼睛 ── */
+  function makeCoco() {
+    const g = new THREE.Group();
+    const shell = new THREE.MeshStandardMaterial({ color: 0x7a4a2b, roughness: .95 });
+    const shellD = new THREE.MeshStandardMaterial({ color: 0x5a331c, roughness: .95 });
+    const flesh = new THREE.MeshStandardMaterial({ color: 0xfffaf0, roughness: .55 });
+    const water = new THREE.MeshStandardMaterial({ color: 0xdff1ec, roughness: .18, metalness: .05 });
+    const eye = new THREE.MeshStandardMaterial({ color: 0x1a0f0c, roughness: .22 });
+    const blush = new THREE.MeshStandardMaterial({ color: 0xf08080, roughness: .9, transparent: true, opacity: .8 });
+    const leaf = new THREE.MeshStandardMaterial({ color: 0x3f7a4a, roughness: .8, side: THREE.DoubleSide });
+
+    // 身体
+    const body = sph(0.34, shell, 0, 0.42, 0, 1, 1.02, 1); g.add(body);
+    // 椰壳上的竖向纹理
+    for (let i = 0; i < 9; i++) {
+      const a = (i / 9) * Math.PI * 2 + 0.2;
+      g.add(sph(0.022, shellD, Math.cos(a) * 0.325, 0.4, Math.sin(a) * 0.325, 1, 11, 1));
+    }
+    // 顶部切面：椰壳圈 + 白色果肉 + 椰汁
+    const rim = new THREE.Mesh(new THREE.TorusGeometry(0.2, 0.052, 12, 28), shellD);
+    rim.rotation.x = Math.PI / 2; rim.position.y = 0.715; g.add(rim);
+    g.add(cyl(0.2, 0.2, 0.05, 24, flesh, 0, 0.715, 0));
+    g.add(cyl(0.13, 0.13, 0.052, 24, water, 0, 0.716, 0));
+    // 红白条纹吸管
+    const straw = new THREE.Group();
+    straw.add(cyl(0.022, 0.022, 0.36, 12, M.red(), 0, 0, 0));
+    for (let i = 0; i < 3; i++) straw.add(cyl(0.0235, 0.0235, 0.045, 12, M.cream(), 0, -0.1 + i * 0.1, 0));
+    straw.position.set(0.07, 0.86, 0.02); straw.rotation.z = -0.3; g.add(straw);
+    // 小叶子
+    const l1 = sph(0.08, leaf, -0.1, 0.79, -0.04, 1.7, .32, .8); l1.rotation.z = 0.5; g.add(l1);
+    const l2 = sph(0.07, leaf, -0.2, 0.77, 0.02, 1.5, .3, .7); l2.rotation.z = 0.95; g.add(l2);
+    // 脸
+    [-1, 1].forEach(s => {
+      g.add(sph(0.052, eye, s * 0.115, 0.5, 0.305, 1, 1.18, .62));
+      g.add(sph(0.017, new THREE.MeshBasicMaterial({ color: 0xffffff }), s * 0.115 + 0.016, 0.525, 0.337));
+      g.add(sph(0.05, blush, s * 0.21, 0.41, 0.255, 1.25, .7, .4));
+    });
+    const smile = new THREE.Mesh(new THREE.TorusGeometry(0.04, 0.011, 8, 16, Math.PI),
+      new THREE.MeshStandardMaterial({ color: 0x3a1a12, roughness: .6 }));
+    smile.rotation.z = Math.PI; smile.position.set(0, 0.435, 0.325); g.add(smile);
+    // 手（会挥手）和小脚
+    const armL = sph(0.075, shell, -0.37, 0.43, 0.06, .8, 1.3, .8); armL.rotation.z = -0.55; g.add(armL);
+    const armR = sph(0.075, shell, 0.37, 0.43, 0.06, .8, 1.3, .8); armR.rotation.z = 0.55; g.add(armR);
+    g.userData.armL = armL; g.userData.armR = armR;
+    g.add(sph(0.1, shellD, -0.14, 0.075, 0.1, 1.1, .7, 1.4));
+    g.add(sph(0.1, shellD, 0.14, 0.075, 0.1, 1.1, .7, 1.4));
+    // 红色蝴蝶结
+    const bow = new THREE.Group();
+    const b1 = new THREE.Mesh(new THREE.ConeGeometry(0.085, 0.15, 4), M.red());
+    b1.rotation.z = Math.PI / 2; b1.position.x = -0.075; bow.add(b1);
+    const b2 = new THREE.Mesh(new THREE.ConeGeometry(0.085, 0.15, 4), M.red());
+    b2.rotation.z = -Math.PI / 2; b2.position.x = 0.075; bow.add(b2);
+    bow.add(sph(0.035, M.redDp(), 0, 0, 0));
+    bow.position.set(-0.25, 0.66, 0.14); bow.rotation.y = -0.6; g.add(bow);
+
+    g.traverse(o => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
+    return g;
+  }
+
   /* ── the room ──────────────────────────────────────────── */
   function init(canvas) {
     const renderer = new THREE.WebGLRenderer({
@@ -306,6 +394,7 @@
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.06;
     renderer.outputColorSpace = THREE.SRGBColorSpace;
+    renderer.localClippingEnabled = true;   // 卷轴用裁剪面实现「拉开 / 合上」
 
     const scene = new THREE.Scene();
     scene.background = new THREE.Color(C.ink);
@@ -431,61 +520,70 @@
     fairyStrand(new THREE.Vector3(5.7, 4.1, -5.7), new THREE.Vector3(5.7, 4.1, 5.4), 0.6, 10, true);
     fairyStrand(new THREE.Vector3(-5.6, 4.0, -5.7), new THREE.Vector3(-5.6, 4.0, 2.0), 0.5, 8, false);
 
-    /* balloon cluster — hung from the bunting cord in the back-right
-       corner so it never sits on top of the neon script */
+    /* 氢气球：全部浮在天花板高度，细线向下垂，轻轻晃 */
     const balloonCols = [0xe0344a, 0xf4efe7, 0xb3122b, 0x1a1a20, 0xd9a441];
-    const bx = 4.85, bz = -5.2;
-    for (let i = 0; i < 11; i++) {
-      const b = new THREE.Mesh(
-        new THREE.SphereGeometry(0.33, 18, 14),
-        new THREE.MeshStandardMaterial({
-          color: balloonCols[i % 5], roughness: .3, metalness: .05,
-        })
-      );
-      b.scale.set(1, 1.16, 1);
-      const a = (i / 11) * Math.PI * 2;
-      const rad = 0.4 + (i % 3) * 0.2;
-      b.position.set(bx + Math.cos(a) * rad, 3.05 + (i % 4) * 0.24, bz + Math.sin(a) * rad * 0.4);
-      b.castShadow = true;
-      room.add(b);
-      // string up to the bunting cord
-      const s = new THREE.Line(
-        new THREE.BufferGeometry().setFromPoints([
-          new THREE.Vector3(b.position.x, b.position.y + 0.34, b.position.z),
-          new THREE.Vector3(bx + Math.cos(a) * 0.5, 4.62, -5.72 + Math.sin(a) * 0.18),
-        ]),
-        new THREE.LineBasicMaterial({ color: 0x6b6058, transparent: true, opacity: .55 })
-      );
-      room.add(s);
+    const balloons = [];
+    const stringMat = new THREE.LineBasicMaterial({ color: 0x8a7d72, transparent: true, opacity: .6 });
+    function balloonString(len) {
+      const pts = [];
+      for (let i = 0; i <= 12; i++) {
+        const k = i / 12;
+        pts.push(new THREE.Vector3(Math.sin(k * 2.4) * 0.035, -k * len, Math.cos(k * 1.9) * 0.025));
+      }
+      return new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), stringMat);
     }
+    function heliumBalloon(x, y, z, color, s, len) {
+      const g = new THREE.Group();
+      g.position.set(x, y, z);
+      const mat = new THREE.MeshStandardMaterial({ color, roughness: .2, metalness: .08 });
+      const body = new THREE.Mesh(new THREE.SphereGeometry(0.3, 22, 16), mat);
+      body.scale.set(1, 1.18, 1); g.add(body);
+      const tip = new THREE.Mesh(new THREE.ConeGeometry(0.165, 0.22, 18), mat);
+      tip.position.y = -0.4; tip.rotation.x = Math.PI; g.add(tip);
+      const knot = new THREE.Mesh(new THREE.ConeGeometry(0.05, 0.07, 10), mat);
+      knot.position.y = -0.54; g.add(knot);
+      const shine = new THREE.Mesh(new THREE.SphereGeometry(0.06, 10, 8),
+        new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: .35 }));
+      shine.position.set(-0.12, 0.14, 0.22); shine.scale.set(1, 1.5, .5); g.add(shine);
+      const str = balloonString(len || 1.3); str.position.y = -0.56; g.add(str);
+      g.scale.setScalar(s || 1);
+      g.userData = { bx: x, by: y, bz: z, ph: Math.random() * 6.28, amp: 0.04 + Math.random() * 0.05, sway: 0.02 + Math.random() * 0.03 };
+      g.traverse(o => { if (o.isMesh && o !== shine) o.castShadow = true; });
+      room.add(g); balloons.push(g);
+      return g;
+    }
+    /* 避开中间那条视线（霓虹灯牌要看得见），气球分在左后角、右墙和前排 */
+    [
+      [-4.9, 4.72, -4.3, 0, 1.0, 1.5], [-5.4, 4.8, -3.9, 1, .9, 1.2], [-5.5, 4.6, -3.2, 3, 1.05, 1.7],
+      [-4.75, 4.66, -4.9, 4, .85, 1.1],
+      [4.4, 4.78, -4.2, 2, 1.0, 1.5],  [5.2, 4.62, -3.2, 1, 1.05, 1.6], [3.6, 4.9, -3.4, 0, .85, 1.2],
+      [4.8, 4.86, -1.7, 4, .9, 1.3],  [5.3, 4.58, -0.3, 3, 1.0, 1.5], [3.9, 4.7, 0.9, 1, .85, 1.2],
+      [4.7, 4.84, 2.2, 0, .95, 1.4],  [5.3, 4.6, 3.4, 2, .9, 1.3], [3.6, 4.9, 3.6, 4, .8, 1.1],
+      [4.25, 4.9, -0.6, 2, .8, 1.2],  [5.2, 4.72, 1.4, 4, .85, 1.2],
+      [-2.6, 4.88, 3.9, 2, .8, 1.2], [-1.4, 4.92, 3.4, 1, .85, 1.2], [0.6, 4.96, 4.1, 0, .8, 1.1], [2.2, 4.9, 3.2, 3, .9, 1.3],
+    ].forEach(p => heliumBalloon(p[0], p[1], p[2], balloonCols[p[3]], p[4], p[5]));
 
-    /* 心形气球——飘在房间最上面，和照片里的一样 */
-    const heartBalloons = [];
+    /* 心形气球——同样飘在天花板 */
     function heartBalloon(x, y, z, color, s) {
       const g = new THREE.Group();
       g.position.set(x, y, z);
-      const mat = new THREE.MeshStandardMaterial({ color, roughness: .28, metalness: .05 });
+      const mat = new THREE.MeshStandardMaterial({ color, roughness: .22, metalness: .08 });
       const l = new THREE.Mesh(new THREE.SphereGeometry(0.22, 18, 14), mat);
       l.position.set(-0.13, 0.06, 0); l.scale.set(1, 1.1, 1); g.add(l);
       const r = new THREE.Mesh(new THREE.SphereGeometry(0.22, 18, 14), mat);
       r.position.set(0.13, 0.06, 0); r.scale.set(1, 1.1, 1); g.add(r);
       const tip = new THREE.Mesh(new THREE.ConeGeometry(0.245, 0.32, 20), mat);
       tip.position.set(0, -0.2, 0); tip.rotation.x = Math.PI; g.add(tip);
-      g.add(new THREE.Line(
-        new THREE.BufferGeometry().setFromPoints([
-          new THREE.Vector3(0, -0.36, 0), new THREE.Vector3(0, -1.15, 0),
-        ]),
-        new THREE.LineBasicMaterial({ color: 0x6b6058, transparent: true, opacity: .5 })
-      ));
+      const str = balloonString(1.25); str.position.y = -0.36; g.add(str);
       g.scale.setScalar(s || 1);
-      g.userData.baseY = y;
+      g.userData = { bx: x, by: y, bz: z, ph: Math.random() * 6.28, amp: 0.06, sway: 0.05 };
       g.traverse(o => { if (o.isMesh) o.castShadow = true; });
-      room.add(g); heartBalloons.push(g);
+      room.add(g); balloons.push(g);
       return g;
     }
-    heartBalloon(-5.85, 4.45, -4.9, C.cream, .95);
-    heartBalloon(-5.05, 4.68, -5.0, C.red, .75);
-    heartBalloon(-4.35, 4.28, -4.8, C.gold, .62);
+    heartBalloon(-5.85, 4.6, -4.9, C.cream, .95);
+    heartBalloon(-5.05, 4.82, -5.0, C.red, .75);
+    heartBalloon(-4.35, 4.44, -4.8, C.gold, .62);
 
     /* main table + cake */
     const table = new THREE.Group();
@@ -710,10 +808,7 @@
     cardG.position.set(0.16, 0.79, 0.92);
     cardG.rotation.y = -0.52;
     cardG.add(box(0.46, 0.74, 0.026, M.cream(), 0, 0.37, 0));
-    const cardPhoto = new THREE.Mesh(
-      new THREE.PlaneGeometry(0.4, 0.64),
-      photoMat('card.jpg')
-    );
+    const cardPhoto = photoMesh('card.jpg', 0.4, 0.64);
     cardPhoto.position.set(0, 0.38, 0.022); cardG.add(cardPhoto);
     cardG.add(box(0.24, 0.02, 0.18, M.gold(), 0, 0.01, 0.07));
     cardG.traverse(o => { if (o.isMesh) o.castShadow = true; });
@@ -773,24 +868,95 @@
     reel.traverse(o => { if (o.isMesh) o.castShadow = true; });
     room.add(tag(reel, 'film'));
 
-    /* 回忆胶卷：挂在后墙上的一面胶片相纸墙，六张照片排成两排 */
-    const filmStrip = new THREE.Group();
-    filmStrip.position.set(2.95, 1.62, -5.66);
-    filmStrip.add(box(1.9, 1.14, 0.03,
-      new THREE.MeshStandardMaterial({ color: 0x0c0c10, roughness: .8 }), 0, 0, 0));
-    for (let i = 0; i < 6; i++) {
-      const px = -0.6 + (i % 3) * 0.6;
-      const py = 0.28 - Math.floor(i / 3) * 0.56;
-      filmStrip.add(box(0.34, 0.42, 0.012, M.cream(), px, py, 0.018));
-      const photo = new THREE.Mesh(
-        new THREE.PlaneGeometry(0.3, 0.38),
-        photoMat('memory-' + (i + 1) + '.jpg')
-      );
-      photo.position.set(px, py, 0.026);
-      filmStrip.add(photo);
+    /* 回忆卷轴：挂在后墙上的立轴，可以自由拉开 / 合上，六张照片都在里面 */
+    const SCROLL = { x: 2.95, top: 2.5, w: 1.98, h: 1.34, z: -5.62, min: 0.1 };
+    const scrollPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+    const scrollClip = [scrollPlane];
+    const scroll = new THREE.Group();
+    scroll.position.set(SCROLL.x, 0, SCROLL.z);
+    const barWood = new THREE.MeshStandardMaterial({ color: 0x2c1d1b, roughness: .55 });
+    const rollMat = new THREE.MeshStandardMaterial({ color: 0xeadfcb, roughness: .9 });
+    const paperMat = new THREE.MeshStandardMaterial({
+      color: 0xf1e6d2, roughness: .92, side: THREE.DoubleSide, clippingPlanes: scrollClip,
+    });
+    const frameMat = new THREE.MeshStandardMaterial({ color: 0xfffaf0, roughness: .8, clippingPlanes: scrollClip });
+    function roller() {
+      const g = new THREE.Group();
+      const core = cyl(0.045, 0.045, SCROLL.w + 0.2, 16, barWood, 0, 0, 0);
+      core.rotation.z = Math.PI / 2; g.add(core);
+      [-1, 1].forEach(s => {
+        const cap = cyl(0.062, 0.062, 0.07, 14, M.gold(), s * (SCROLL.w / 2 + 0.12), 0, 0);
+        cap.rotation.z = Math.PI / 2; g.add(cap);
+        g.add(sph(0.045, M.gold(), s * (SCROLL.w / 2 + 0.17), 0, 0));
+      });
+      g.traverse(o => { if (o.isMesh) o.castShadow = true; });
+      return g;
     }
-    filmStrip.traverse(o => { if (o.isMesh) o.castShadow = true; });
-    room.add(tag(filmStrip, 'film'));
+    const topBar = roller(); topBar.position.y = SCROLL.top; topBar.name = 'topBar'; scroll.add(topBar);
+    const botBar = roller(); botBar.name = 'botBar'; scroll.add(botBar);
+    const botRoll = cyl(0.075, 0.075, SCROLL.w, 18, rollMat, 0, 0, 0);
+    botRoll.name = 'botRoll';
+    botRoll.rotation.z = Math.PI / 2; botRoll.castShadow = true; botBar.add(botRoll);
+    // 挂绳和钉子
+    scroll.add(sph(0.035, M.gold(), 0, SCROLL.top + 0.3, -0.02));
+    scroll.add(new THREE.Line(
+      new THREE.BufferGeometry().setFromPoints([
+        new THREE.Vector3(-0.55, SCROLL.top + 0.03, -0.02),
+        new THREE.Vector3(0, SCROLL.top + 0.3, -0.02),
+        new THREE.Vector3(0.55, SCROLL.top + 0.03, -0.02),
+      ]),
+      new THREE.LineBasicMaterial({ color: C.redDeep })
+    ));
+    // 纸面 + 红双线边框
+    const paper = new THREE.Mesh(new THREE.PlaneGeometry(SCROLL.w, SCROLL.h), paperMat);
+    paper.position.set(0, SCROLL.top - 0.02 - SCROLL.h / 2, 0);
+    paper.receiveShadow = true; scroll.add(paper);
+    const borderTex = canvasTex(512, 352, (g, w, h) => {
+      g.clearRect(0, 0, w, h);
+      g.strokeStyle = 'rgba(179,18,43,.85)'; g.lineWidth = 5;
+      g.strokeRect(10, 10, w - 20, h - 20);
+      g.lineWidth = 2; g.strokeStyle = 'rgba(179,18,43,.5)';
+      g.strokeRect(20, 20, w - 40, h - 40);
+      // 上下两端的云纹
+      g.fillStyle = 'rgba(217,164,65,.75)';
+      for (let x = 44; x < w - 30; x += 46) {
+        g.beginPath(); g.arc(x, 30, 3, 0, 7); g.fill();
+        g.beginPath(); g.arc(x, h - 30, 3, 0, 7); g.fill();
+      }
+    });
+    const border = new THREE.Mesh(new THREE.PlaneGeometry(SCROLL.w, SCROLL.h),
+      new THREE.MeshBasicMaterial({ map: borderTex, transparent: true, clippingPlanes: scrollClip }));
+    border.position.set(0, SCROLL.top - 0.02 - SCROLL.h / 2, 0.004);
+    scroll.add(border);
+    // 六张照片：两排三列
+    const scrollPhotos = [];
+    for (let i = 0; i < 6; i++) {
+      const px = -0.62 + (i % 3) * 0.62;
+      const py = SCROLL.top - 0.4 - Math.floor(i / 3) * 0.6;
+      const fr = box(0.5, 0.5, 0.012, frameMat, px, py, 0.01);
+      fr.castShadow = true; scroll.add(fr);
+      const photo = photoMesh('memory-' + (i + 1) + '.jpg', 0.44, 0.44);
+      photo.position.set(px, py, 0.019);
+      photo.userData.photo = i + 1;
+      photo.material.clippingPlanes = scrollClip;
+      scroll.add(photo);
+      scrollPhotos.push(photo);
+    }
+    let scrollO = 1, scrollOT = 1;
+    /* 摆放卷轴：o=1 完全拉开，o=0 卷起来。grp 可以是房间里的那份，也可以是卡片里的克隆 */
+    function layoutScroll(o, grp) {
+      const g = grp || scroll;
+      const bb = g.getObjectByName('botBar'), br = g.getObjectByName('botRoll');
+      const yB = SCROLL.top - SCROLL.min - o * (SCROLL.h - SCROLL.min);
+      bb.position.y = yB;
+      const roll = 1 - o;
+      br.scale.set(1 + roll * 0.95, 1, 1 + roll * 0.95);
+      scrollPlane.constant = -(yB + 0.05);      // 只露出底轴以上的部分
+      g.children.forEach(c => { if (c.userData.photo) c.visible = o > 0.1; });
+      return yB;
+    }
+    layoutScroll(1);
+    room.add(tag(scroll, 'film'));
 
     /* 咖啡：吧台上的杯子，点一下冒热气 */
     const cup = new THREE.Group();
@@ -830,7 +996,7 @@
 
     /* ── cutscene engine ──────────────────────────────────── */
     const fx = Object.create(null);
-    const FX_DUR = { letter: 3.4, wish: 1.6, merch: 2.8, film: 2.4, card: 2.4, gacha: 3.4, coffee: 3.2, bear: 2.0, rabbit: 2.0 };
+    const FX_DUR = { letter: 3.4, wish: 1.6, merch: 2.8, film: 2.4, card: 2.4, gacha: 3.4, coffee: 3.2, bear: 2.0, rabbit: 2.0, coco: 2.2 };
     const easeOut = (x) => 1 - Math.pow(1 - x, 3);
 
     function trigger(id) {
@@ -1005,25 +1171,70 @@
     gacha.traverse(o => { if (o.isMesh) o.castShadow = true; });
     room.add(tag(gacha, 'gacha'));
 
-    /* plants */
+    /* plants：叶片用带弧度的尖叶 + 细茎，摆在两侧靠后的角落 */
+    const leafMats = [0x24452f, 0x2c5539, 0x1e3a29].map(c =>
+      new THREE.MeshStandardMaterial({ color: c, roughness: .88, side: THREE.DoubleSide }));
+    const stemMat = new THREE.MeshStandardMaterial({ color: 0x3a5a40, roughness: .9 });
+    const veinMat = new THREE.LineBasicMaterial({ color: 0x8fb79a, transparent: true, opacity: .35 });
+    function leafGeo(w, len) {
+      const sh = new THREE.Shape();
+      sh.moveTo(0, 0);
+      sh.quadraticCurveTo(w, len * 0.42, 0, len);
+      sh.quadraticCurveTo(-w, len * 0.42, 0, 0);
+      const geo = new THREE.ShapeGeometry(sh, 8);
+      const p = geo.attributes.position;
+      for (let i = 0; i < p.count; i++) {
+        const x = p.getX(i), y = p.getY(i), t = y / len;
+        p.setZ(i, x * x * 6 + Math.sin(t * Math.PI) * 0.03 - t * t * len * 0.12);
+      }
+      geo.computeVertexNormals();
+      return geo;
+    }
+    const plantArms = [];
     function plant(x, z, s) {
       const g = new THREE.Group();
       g.position.set(x, 0, z); g.scale.setScalar(s);
-      const pot = cyl(0.24, 0.19, 0.36, 14, M.redDp(), 0, 0.18, 0); pot.castShadow = true; g.add(pot);
-      for (let i = 0; i < 7; i++) {
-        const lf = new THREE.Mesh(new THREE.SphereGeometry(0.3, 10, 8),
-          new THREE.MeshStandardMaterial({ color: 0x1f3327, roughness: .9 }));
-        const a = (i / 7) * Math.PI * 2;
-        lf.scale.set(.42, 1.5, .9);
-        lf.position.set(Math.cos(a) * 0.16, 0.66 + (i % 3) * 0.14, Math.sin(a) * 0.16);
-        lf.rotation.z = Math.cos(a) * 0.5; lf.rotation.x = Math.sin(a) * 0.5;
-        lf.castShadow = true; g.add(lf);
+      const pot = cyl(0.23, 0.17, 0.34, 20, M.redDp(), 0, 0.17, 0);
+      pot.castShadow = true; pot.receiveShadow = true; g.add(pot);
+      const rim = new THREE.Mesh(new THREE.TorusGeometry(0.228, 0.02, 10, 24), M.redDp());
+      rim.rotation.x = Math.PI / 2; rim.position.y = 0.34; g.add(rim);
+      const soil = cyl(0.2, 0.2, 0.02, 20,
+        new THREE.MeshStandardMaterial({ color: 0x2a1a13, roughness: 1 }), 0, 0.345, 0);
+      g.add(soil);
+      for (let i = 0; i < 11; i++) {
+        const a = i * 2.39996 + 0.4;
+        const tilt = 0.26 + (i % 4) * 0.16;
+        const stemH = 0.3 + ((i * 7) % 5) * 0.055;
+        const len = 0.52 + ((i * 11) % 5) * 0.07;
+        const arm = new THREE.Group();
+        arm.position.set(0, 0.35, 0);
+        arm.rotation.y = a; arm.rotation.z = tilt;
+        const stem = cyl(0.006, 0.009, stemH, 6, stemMat, 0, stemH / 2, 0);
+        stem.castShadow = true; arm.add(stem);
+        const leaf = new THREE.Mesh(leafGeo(0.075 + (i % 3) * 0.012, len), leafMats[i % 3]);
+        leaf.position.set(0, stemH, 0);
+        leaf.rotation.x = -0.28 - (i % 3) * 0.16;
+        leaf.rotation.z = ((i % 2) ? 1 : -1) * 0.12;
+        leaf.castShadow = true;
+        // 叶脉：沿叶片中线的浅色细线
+        const vein = new THREE.BufferGeometry().setFromPoints(
+          Array.from({ length: 9 }, (_, k) => {
+            const yy = len * (0.04 + k / 8 * 0.9);
+            const tt = yy / len;
+            return new THREE.Vector3(0, yy,
+              Math.sin(tt * Math.PI) * 0.03 - tt * tt * len * 0.12 + 0.008);
+          })
+        );
+        leaf.add(new THREE.Line(vein, veinMat));
+        arm.add(leaf);
+        plantArms.push({ arm, tilt, phase: x * 1.3 + i * 1.7 });
+        g.add(arm);
       }
       return g;
     }
-    room.add(plant(5.2, 4.7, 1.1));
+    room.add(plant(5.15, -5.05, 1.05));
     room.add(plant(-5.3, -5.2, 0.85));
-    room.add(plant(-4.6, 4.4, 0.75));
+    room.add(plant(-5.35, -3.9, 0.78));
 
     /* 🐻 bear — sitting on a stool near the table */
     const bear = makeBear();
@@ -1054,6 +1265,13 @@
     bunny2.scale.setScalar(0.82);
     room.add(tag(bunny2, 'rabbit'));
 
+    /* 🥥 椰子宝宝 —— 站在桌子左前方，正对着镜头 */
+    const coco = makeCoco();
+    coco.position.set(-2.55, 0, 1.75);
+    coco.rotation.y = -0.5;
+    coco.scale.setScalar(1.25);
+    room.add(tag(coco, 'coco'));
+
     /* 🐻🐇 easter eggs on the floor near the counter */
     const eggMat = [M.red(), M.cream(), M.gold()];
     [[3.7, 3.5], [4.3, 3.9], [3.2, 4.2], [5.0, 3.2]].forEach((p, i) => {
@@ -1078,11 +1296,15 @@
     /* ── hotspot anchors (world space) ───────────────────── */
     const anchors = [
       { id: 'polaroid', en: 'polaroid', cn: '拍立得', enName: 'Polaroid', icon: '📷',
-        pos: new THREE.Vector3(-3.08, 1.22, -2.38), pin: 0, lift: 56,
+        pos: new THREE.Vector3(-3.08, 1.22, -2.38), pin: 0, lift: 56, drop: 0.36,
+        say: '兔小姐：笑一个，3、2、1——', sayEn: 'Miss Rabbit: smile — 3, 2, 1…',
+        act: '拍一张', actEn: 'take a photo',
         html: '<p>小圆桌上摆着一台拍立得，按一下就能留下今天。</p><p>墙上那三张照片，就是从这里拍出来的。</p><span class="q">“留一个位置，是怕你不好意思站过来。”</span>',
         htmlEn: '<p>A Polaroid sits on the little round table — one press keeps today.</p><p>The three photos on the wall came from right here.</p><span class="q">“I left a spot empty, in case you felt shy about standing there.”</span>' },
       { id: 'letter', en: 'letter', cn: '一封信', enName: 'A letter', icon: '💌',
-        pos: new THREE.Vector3(-1.15, 1.62, 1.05), pin: 0, lift: 24,
+        pos: new THREE.Vector3(-1.15, 1.62, 1.05), pin: 0, lift: 24, drop: 0.72,
+        say: '熊：写了很久的信，你慢慢看。', sayEn: 'Bear: I wrote this for a long time. Take your time.',
+        act: '拆开读', actEn: 'open the letter',
         html: '<p>卡卡，生日快乐呀！</p>' +
               '<p>你是一个特别好的人，真诚又热忱，身边的人跟你相处都会觉得很温暖。祝你接下来运动一切顺利，训练和比赛都顺顺利利，想达成的目标都一步步靠近。愿你天天开心，没有烦恼，新的一岁被好事和好运围着转。</p>' +
               '<span class="q">生日快乐，要一直闪闪发光呀！</span>',
@@ -1090,11 +1312,16 @@
               '<p>You are such a good person — sincere and warm, and everyone around you feels it. May your sports go smoothly: training and competitions all the way, every goal moving a step closer. May you be happy every day, free of worries, and surrounded by good things and good luck in this new year.</p>' +
               '<span class="q">Happy birthday — keep shining, always.</span>' },
       { id: 'wish', en: 'wish', cn: '许愿', enName: 'Make a wish', icon: '🎂',
-        pos: new THREE.Vector3(-0.6, 1.75, 0.4), pin: 0,
+        pos: new THREE.Vector3(-0.6, 1.75, 0.4), pin: 0, drop: 0.82,
+        say: '熊：把愿望写在蛋糕上的小牌子里吧。', sayEn: 'Bear: write your wish on the little sign on the cake.',
+        act: '许愿', actEn: 'make a wish',
         html: '<p>蛋糕顶上立着一块小牌子。熊说，把愿望写在 <strong>牌子上</strong>，今年的每一天都会替你记着。</p><span class="q">“生日快乐不是关于变老，<br />是关于还能再多一岁。”</span>',
         htmlEn: '<p>A little sign stands on top of the cake. Bear says to write your wish <strong>on the sign</strong> — every day this year will remember it for you.</p><span class="q">“A birthday isn\'t about getting older —<br />it\'s about getting one more year.”</span>' },
       { id: 'merch', en: 'merch', cn: '陆沉的谷子', enName: "Lu Chen's merch", icon: '🌹',
-        pos: new THREE.Vector3(-1.35, 1.68, -0.15), pin: 0, lift: 38,
+        pos: new THREE.Vector3(-1.35, 1.68, -0.15), pin: 0, lift: 38, drop: 0.66,
+        say: '陆沉：……（他只是安静地看着你）', sayEn: 'Lu Chen: … (he just looks at you quietly)',
+        act: '打个招呼', actEn: 'say hi',
+        refs: [{ src: 'assets/merch-ref.jpg', cap: '陆沉 · 五周年 · 40cm' }],
         html: '<p>蛋糕左边坐着一位 <strong>40cm 的陆沉</strong>，五周年的大娃，今天也来给你过生日。</p>' +
               '<p>他不说话，就安安静静坐在桌上，替你看住蛋糕顶上那块小牌子。</p>' +
               '<span class="q">“坐在这里，<br />就已经很像一句生日快乐了。”</span>',
@@ -1102,45 +1329,55 @@
               '<p>He does not talk. He just sits quietly on the table, keeping an eye on the little sign on the cake.</p>' +
               '<span class="q">“Just sitting here<br />already sounds like a happy birthday.”</span>' },
       { id: 'film', en: 'film', cn: '回忆胶卷', enName: 'Memory film', icon: '🎞️',
-        pos: new THREE.Vector3(2.95, 2.32, -5.6), pin: 0, lift: 18,
-        html: '<p>后墙上挂着一面回忆胶片墙，六张照片都收在里面。</p>' +
-              '<div class="filmstrip">' +
-              [1, 2, 3, 4, 5, 6].map(n =>
-                '<figure><img src="assets/memory-' + n + '.jpg" alt="回忆 ' + n + '" /></figure>'
-              ).join('') +
-              '</div>' +
+        pos: new THREE.Vector3(2.95, 2.62, -5.6), pin: 0, lift: 18, drop: 1.55,
+        say: '兔小姐：卷轴里全是那天的照片，拉开看看。', sayEn: 'Miss Rabbit: the scroll holds every photo from that day.',
+        act: '拉开卷轴', actEn: 'unroll the scroll',
+        refs: [1, 2, 3, 4, 5, 6].map(n => ({ src: 'assets/memory-' + n + '.jpg', cap: '回忆 ' + n })),
+        html: '<p>后墙上挂着一卷回忆卷轴，六张照片都收在里面，想看就拉开，看完再卷回去。</p>' +
               '<p>熊说：想冲洗的时候再冲洗，不着急。</p>',
-        htmlEn: '<p>A wall of memory film hangs on the back wall — all six photos from that day.</p>' +
-              '<div class="filmstrip">' +
-              [1, 2, 3, 4, 5, 6].map(n =>
-                '<figure><img src="assets/memory-' + n + '.jpg" alt="memory ' + n + '" /></figure>'
-              ).join('') +
-              '</div>' +
+        htmlEn: '<p>A memory scroll hangs on the back wall — all six photos from that day. Unroll it whenever you like, and roll it back when you are done.</p>' +
               '<p>Bear says: develop them whenever you feel like it. No rush.</p>' },
       { id: 'card', en: 'photocard', cn: '小卡', enName: 'Photocard', icon: '🎴',
-        pos: new THREE.Vector3(0.16, 1.55, 0.92), pin: 0, lift: 24,
-        html: '<p>桌上立着一张只此一张的小卡。</p>' +
-              '<figure class="modal__photo"><img src="assets/card.jpg" alt="小卡" />' +
-              '<figcaption>小卡 · 只此一张</figcaption></figure>',
-        htmlEn: '<p>On the table stands a photocard — the only one in the world.</p>' +
-              '<figure class="modal__photo"><img src="assets/card.jpg" alt="photocard" />' +
-              '<figcaption>the one and only</figcaption></figure>' },
+        pos: new THREE.Vector3(0.16, 1.55, 0.92), pin: 0, lift: 24, drop: 0.62,
+        say: '兔小姐：这张小卡只此一张，撕开看看背面。', sayEn: 'Miss Rabbit: this photocard is one of a kind — tear it open.',
+        act: '去撕开', actEn: 'tear it open',
+        refs: [{ src: 'assets/card.jpg', cap: '小卡 · 只此一张' }],
+        html: '<p>桌上立着一张只此一张的小卡。沿着虚线撕开，背面还藏着一句话。</p>',
+        htmlEn: '<p>On the table stands a photocard — the only one in the world. Tear along the dotted line; a line is hidden on the back.</p>' },
       { id: 'gacha', en: 'capsule', cn: '扭蛋机', enName: 'Capsule machine', icon: '🎰',
-        pos: new THREE.Vector3(4.5, 2.2, 2.9), pin: 0,
+        pos: new THREE.Vector3(4.5, 2.2, 2.9), pin: 0, drop: 1.5,
+        say: '熊：扭一个，今天手气好。', sayEn: 'Bear: spin one — luck is on your side today.',
+        act: '扭一个', actEn: 'spin one',
         html: '<p>扭蛋机今天只吐一张纸条。</p>',
         htmlEn: '<p>The capsule machine only gives out one slip today.</p>' },
       { id: 'coffee', en: 'coffee', cn: '咖啡馆', enName: 'The coffee bar', icon: '☕',
-        pos: new THREE.Vector3(4.9, 1.45, 0.12), pin: 0,
+        pos: new THREE.Vector3(4.9, 1.45, 0.12), pin: 0, drop: 0.3,
+        say: '熊：第二杯给你留着，慢慢喝。', sayEn: 'Bear: the second cup is saved for you. Sip it slowly.',
+        act: '喝一口', actEn: 'take a sip',
         html: '<p>咖啡机今天只出两种：<strong>「刚好」</strong>和<strong>「再等一下」</strong>。</p><p>熊给你留了第二杯，说第二杯要慢慢喝。</p>',
         htmlEn: '<p>The coffee machine makes only two things today: <strong>“just right”</strong> and <strong>“wait a little longer”</strong>.</p><p>Bear saved the second cup for you — the second cup is meant to be sipped slowly.</p>' },
       { id: 'bear', en: 'bear', cn: '熊店长', enName: 'Mr. Bear', icon: '🐻',
-        pos: new THREE.Vector3(1.55, 1.45, 1.75), pin: 0, lift: 150,
+        pos: new THREE.Vector3(1.55, 1.45, 1.75), pin: 0, lift: 150, drop: 1.0,
+        say: '熊店长：欢迎光临，今天只有你一位客人。', sayEn: 'Mr. Bear: welcome — you are the only guest today.',
+        act: '打个招呼', actEn: 'say hi',
         html: '<p>熊店长看起来很凶，其实在柜台后面偷偷数你今天笑了几次。</p><span class="q">“欢迎光临。<br />今天这里只有你一个人是客人，其他人都是我请的。”</span>',
         htmlEn: '<p>Mr. Bear looks fierce, but behind the counter he is secretly counting how many times you smiled today.</p><span class="q">“Welcome in.<br />You are the only guest today — everyone else is someone I invited.”</span>' },
       { id: 'rabbit', en: 'rabbit', cn: '兔小姐', enName: 'Miss Rabbit', icon: '🐇',
-        pos: new THREE.Vector3(-2.2, 1.05, -0.2), pin: 0, lift: 110,
+        pos: new THREE.Vector3(-2.2, 1.05, -0.2), pin: 0, lift: 110, drop: 0.6,
+        say: '兔小姐：灯串我绕了三圈，够亮吗？', sayEn: 'Miss Rabbit: I wound the lights three times — bright enough?',
+        act: '蹦一下', actEn: 'hop',
         html: '<p>兔小姐负责把灯串绕三圈——绕得越多，房间越亮。</p><p>她说这是给自己的生日礼物，虽然今天是 <strong>kaka</strong> 的。</p>',
         htmlEn: '<p>Miss Rabbit wound the fairy lights three times — the more loops, the brighter the room.</p><p>She says it is her own birthday gift, even though today belongs to <strong>kaka</strong>.</p>' },
+      { id: 'coco', en: 'coconut', cn: '椰子宝宝', enName: 'Coconut baby', icon: '🥥',
+        pos: new THREE.Vector3(-2.55, 1.2, 1.75), pin: 0, lift: 24, drop: 1.2,
+        say: '椰子宝宝：今天也要元气满满！', sayEn: 'Coconut baby: stay full of energy today!',
+        act: '抱一抱', actEn: 'give a hug',
+        html: '<p>椰子宝宝是今天的特邀嘉宾，头顶插着吸管，随时准备被你吸一口。</p>' +
+              '<p>它说自己不是水果，是<b>「今天最甜的那一口」</b>。</p>' +
+              '<span class="q">“椰子汁给你，蛋糕也给你，生日快乐都给你。”</span>',
+        htmlEn: '<p>Coconut baby is today\'s special guest — straw on top, ready whenever you want a sip.</p>' +
+              '<p>It says it is not a fruit, it is <b>“the sweetest sip of today”</b>.</p>' +
+              '<span class="q">“The coconut water is yours, the cake is yours, and happy birthday is yours too.”</span>' },
     ];
 
     /* ── camera rig ───────────────────────────────────────── */
@@ -1150,7 +1387,10 @@
       yaw: 0, pitch: 0, zoom: 1,
       yawT: 0, pitchT: 0, zoomT: 1,
     };
-    const state = { scroll: 0, dragYaw: 0, dragPitch: 0 };
+    const state = {
+      enter: 0, enterT: 0, dragYaw: 0, dragPitch: 0,
+      mode: 'room', fp: 0, fpYaw: 0.075, fpPitch: -0.03,
+    };
     /* portrait screens get a wider lens and a longer pull-back so the
        bear, the rabbit and the cake all stay in frame */
     const lens = { fov: 38, dist: 1, shift: 0 };
@@ -1161,26 +1401,29 @@
       letter:   { d: 2.0,  y: 0.88, z: 1.02, p: 0.5 },
       wish:     { d: 2.8,  y: 1.3,  z: 0.4,  p: 0.15 },
       merch:    { d: 2.0,  y: 1.15, z: -0.15 },
-      film:     { d: 4.8, y: 1.62, z: -4.55, az: 0.1, p: 0.05, fov: 52 },
+      film:     { d: 3.5,  y: 1.78, z: -5.6, az: 0.08, p: 0.04, fov: 42, w: 2.6 },
       card:     { d: 1.55, y: 1.05, z: 0.92 },
       gacha:    { d: 3.6,  y: 1.05, z: 2.9,  az: 0.15, p: 0.1, fov: 60 },
       coffee:   { d: 2.4,  y: 1.32, z: 0.05, fov: 46 },
       bear:     { d: 4.6,  y: 1.2,  z: 1.75, p: 0.12 },
       rabbit:   { d: 3.9,  y: 1.0,  z: -0.2, p: 0.12 },
+      coco:     { d: 3.4,  y: 0.72, z: 1.75, p: 0.14 },
     };
     const focus = {
       id: null, blend: 0, spin: 0, pitch: 0.18, dist: 1.6, az: null, fov: 34,
       target: new THREE.Vector3(), lastTouch: 0,
     };
     const _roomPos = new THREE.Vector3(), _roomTgt = new THREE.Vector3();
+    const _fpPos = new THREE.Vector3(), _fpTgt = new THREE.Vector3();
     const _fPos = new THREE.Vector3(), _fDir = new THREE.Vector3();
+    const FP = { x: -0.9, y: 1.52, z: 4.5 };
 
     function applyCamera() {
       const s = rig;
-      // scroll pushes the camera in and slightly around
-      const sc = state.scroll;
+      // 进门之后镜头推近一点
+      const sc = state.enter;
       const inZ = 1 - sc * 0.24;
-      const orbit = sc * 0.5;
+      const orbit = sc * 0.42;
       const radius = Math.hypot(s.base.x, s.base.z) * inZ * s.zoom * lens.dist;
       const ang = Math.atan2(s.base.z, s.base.x) + orbit + state.dragYaw;
       const y = s.base.y * (1 - sc * 0.16) + state.dragPitch * 4.2;
@@ -1192,6 +1435,19 @@
       _roomTgt.copy(s.tgtBase);
       _roomTgt.x += state.dragYaw * 1.6 + lens.shift;
       _roomTgt.y += state.dragPitch * 1.2;
+
+      // 第一人称：站在房间里平视，拖动转头
+      if (state.fp > 0.001) {
+        const yaw = state.fpYaw, pitch = state.fpPitch;
+        _fpPos.set(FP.x, FP.y, FP.z);
+        _fpTgt.set(
+          FP.x + Math.sin(yaw) * Math.cos(pitch),
+          FP.y + Math.sin(pitch),
+          FP.z - Math.cos(yaw) * Math.cos(pitch)
+        );
+        _roomPos.lerp(_fpPos, state.fp);
+        _roomTgt.lerp(_fpTgt, state.fp);
+      }
 
       const blend = focus.blend;
       if (blend > 0.001) {
@@ -1211,7 +1467,9 @@
       }
       camera.lookAt(_roomTgt);
 
-      const fv = lens.fov + ((focus.fov || 34) - lens.fov) * blend;
+      const fpFov = camera.aspect < 1 ? 82 : 62;
+      const baseFov = lens.fov + (fpFov - lens.fov) * state.fp;
+      const fv = baseFov + ((focus.fov || 34) - baseFov) * blend;
       if (Math.abs(camera.fov - fv) > 0.02) {
         camera.fov = fv;
         camera.updateProjectionMatrix();
@@ -1283,6 +1541,13 @@
       bunny2.position.y = Math.sin(t * 1.8 + 1.4) * 0.016;
       bunny2.rotation.y = -0.7 + Math.sin(t * 0.6 + 2) * 0.09;
 
+      /* 绿植：被空调风轻轻吹动 */
+      for (const p of plantArms) {
+        p.arm.rotation.z = p.tilt
+          + Math.sin(t * 0.8 + p.phase) * 0.018
+          + Math.sin(t * 2.1 + p.phase * 1.7) * 0.006;
+      }
+
       /* 信：纸张从信封里抽出来，立起来给你读 */
       if (fx.letter !== undefined) {
         const k = easeOut(Math.min(1, fx.letter / 1.15));
@@ -1313,12 +1578,18 @@
         merch.userData.head.rotation.z = 0;
       }
 
-      /* 胶卷：转起来，慢慢停，墙上的胶片也跟着晃 */
+      /* 胶卷：吧台上的片盘转起来，慢慢停，墙上的卷轴跟着轻轻晃 */
       if (fx.film !== undefined) {
         reel.rotation.z -= dt * 11 * (1 - fx.film / FX_DUR.film);
-        filmStrip.rotation.z = Math.sin(fx.film * 2.6) * 0.035 * (1 - fx.film / FX_DUR.film);
+        scroll.rotation.z = Math.sin(fx.film * 2.6) * 0.03 * (1 - fx.film / FX_DUR.film);
       } else {
-        filmStrip.rotation.z = 0;
+        scroll.rotation.z = 0;
+      }
+      /* 卷轴：自由拉开 / 合上 */
+      if (Math.abs(scrollOT - scrollO) > 0.0005) {
+        scrollO += (scrollOT - scrollO) * Math.min(1, dt * 4.2);
+        if (Math.abs(scrollOT - scrollO) < 0.001) scrollO = scrollOT;
+        layoutScroll(scrollO);
       }
 
       /* 小卡：从桌上轻轻浮起来，转个身 */
@@ -1385,11 +1656,15 @@
         if (ejectT > 2.2) { ejectT = -1; ejectPhoto.visible = false; }
       }
 
-      /* 心形气球慢慢飘 */
-      heartBalloons.forEach((b, i) => {
-        b.position.y = b.userData.baseY + Math.sin(t * 0.9 + i * 1.7) * 0.075;
-        b.rotation.z = Math.sin(t * 0.7 + i) * 0.05;
-      });
+      /* 氢气球：贴着天花板轻轻浮动，线跟着晃 */
+      for (let i = 0; i < balloons.length; i++) {
+        const b = balloons[i], u = b.userData;
+        b.position.y = u.by + Math.sin(t * 0.9 + u.ph) * u.amp;
+        b.position.x = u.bx + Math.sin(t * 0.45 + u.ph * 1.3) * u.sway;
+        b.position.z = u.bz + Math.cos(t * 0.38 + u.ph * 0.7) * u.sway;
+        b.rotation.z = Math.sin(t * 0.7 + u.ph) * 0.06;
+        b.rotation.x = Math.cos(t * 0.55 + u.ph) * 0.04;
+      }
 
       /* 咖啡：杯子轻轻一抬再落下，热气持续往上飘 */
       if (fx.coffee !== undefined) {
@@ -1424,6 +1699,22 @@
         if (bear.scale.y !== 1.12) bear.scale.set(1.12, 1.12, 1.12);
       }
 
+      /* 椰子宝宝：蹦起来挥手，头顶的吸管跟着晃 */
+      if (fx.coco !== undefined) {
+        const e = fx.coco;
+        coco.position.y = Math.abs(Math.sin(e * 6.5)) * 0.3;
+        coco.rotation.y = -0.5 + Math.sin(e * 5) * 0.28;
+        coco.userData.armR.rotation.z = 0.55 + Math.abs(Math.sin(e * 9)) * 1.25;
+        coco.userData.armL.rotation.z = -0.55 - Math.abs(Math.sin(e * 9 + 0.8)) * 0.6;
+        coco.scale.set(1.25, 1.25 + Math.sin(e * 13) * 0.05, 1.25);
+      } else {
+        coco.position.y = Math.sin(t * 2.2 + 0.6) * 0.012;
+        coco.rotation.y = -0.5 + Math.sin(t * 0.7) * 0.08;
+        coco.userData.armR.rotation.z = 0.55 + Math.sin(t * 1.6) * 0.06;
+        coco.userData.armL.rotation.z = -0.55;
+        if (coco.scale.y !== 1.25) coco.scale.set(1.25, 1.25, 1.25);
+      }
+
       /* 兔：原地蹦一下，耳朵跟着甩 */
       if (fx.rabbit !== undefined) {
         const e = fx.rabbit;
@@ -1447,6 +1738,9 @@
       signMat.opacity = 0.9 + Math.sin(t * 1.3) * 0.1;
 
       // close-up blend + turntable spin
+      state.enter += (state.enterT - state.enter) * Math.min(1, dt * 2.4);
+      state.fp += ((state.mode === 'fp' ? 1 : 0) - state.fp) * Math.min(1, dt * 3.2);
+      if (Math.abs(state.fp - (state.mode === 'fp' ? 1 : 0)) < 0.001) state.fp = state.mode === 'fp' ? 1 : 0;
       const wantFocus = focus.id ? 1 : 0;
       focus.blend += (wantFocus - focus.blend) * Math.min(1, dt * 5);
       if (Math.abs(focus.blend - wantFocus) < 0.0015) focus.blend = wantFocus;
@@ -1454,8 +1748,7 @@
         if (t - focus.lastTouch > 2.4) focus.spin += dt * 0.62;
         const sg = spinGroups[focus.id];
         if (sg) sg.obj.rotation.y = sg.base + focus.spin;
-        if (focus.id === 'film') filmStrip.position.z = -5.66 + focus.blend * 1.11;
-      } else if (!dragState.active && !dragState.moved) {
+      } else if (state.mode === 'room' && !dragState.active && !dragState.moved) {
         // slow camera drift when idle (stops once you drag it yourself)
         state.dragYaw += (Math.sin(t * 0.22) * 0.035 - state.dragYaw) * dt * 0.9;
         state.dragPitch += (Math.sin(t * 0.17) * 0.012 - state.dragPitch) * dt * 0.9;
@@ -1466,9 +1759,13 @@
 
     /* ── drag interaction ─────────────────────────────────── */
     const dragState = { active: false, x: 0, y: 0, moved: false };
-    function onDown(e) {
+    // 不抢指针：热点光晕上按下时也要能拖（move/up 挂在 window 上，会冒泡上来）
+    function beginDrag(e) {
       dragState.active = true;
       dragState.x = e.clientX; dragState.y = e.clientY;
+    }
+    function onDown(e) {
+      beginDrag(e);
       try { canvas.setPointerCapture(e.pointerId); } catch (_) { /* synthetic pointers */ }
     }
     function onMove(e) {
@@ -1482,6 +1779,10 @@
         focus.spin -= dx * 0.009;
         focus.pitch = Math.max(-0.12, Math.min(0.85, focus.pitch + dy * 0.0025));
         focus.lastTouch = t;
+      } else if (state.mode === 'fp') {
+        // 第一人称：拖动就是转头
+        state.fpYaw -= dx * 0.0046;
+        state.fpPitch = Math.max(-0.5, Math.min(0.5, state.fpPitch + dy * 0.0032));
       } else {
         state.dragYaw += dx * 0.0042;
         state.dragPitch += dy * 0.0022;
@@ -1503,7 +1804,10 @@
       _ndc.set((cx / w) * 2 - 1, -(cy / h) * 2 + 1);
       raycaster.setFromCamera(_ndc, camera);
       const hits = raycaster.intersectObjects(pickables, false);
-      return hits.length ? hits[0].object.userData.hot : null;
+      if (!hits.length) return null;
+      const o = hits[0].object;
+      if (o.userData.photo && !o.visible) return null;
+      return { id: o.userData.hot, photo: o.userData.photo || 0 };
     }
 
     /* ── 近景观察：每个物件都能凑近、转 360° ─────────────── */
@@ -1512,12 +1816,12 @@
       letter:   { obj: letterG, base: 0.34 },
       wish:     { obj: cake, base: 0 },
       merch:    { obj: merch, base: -0.55 },
-      film:     { obj: filmStrip, base: 0 },
       card:     { obj: cardG, base: -0.52 },
       gacha:    { obj: gacha, base: 0 },
       coffee:   { obj: cup, base: 0 },
       bear:     { obj: bear, base: -0.9 },
       rabbit:   { obj: rabbit, base: -0.45 },
+      coco:     { obj: coco, base: -0.5 },
     };
 
     function setFocus(id) {
@@ -1527,32 +1831,92 @@
       if (focus.id && focus.id !== id) {
         const prev = spinGroups[focus.id];
         if (prev) prev.obj.rotation.y = prev.base;
-        if (focus.id === 'film') filmStrip.position.z = -5.66;
       }
       const f = FOCUS[id] || { d: 1.6, y: a.pos.y, z: a.pos.z };
       focus.id = id;
       focus.spin = 0;
       focus.pitch = f.p == null ? 0.18 : f.p;
-      focus.dist = f.d;
       focus.az = f.az == null ? null : f.az;
       focus.fov = f.fov || 34;
+      // 竖屏：按物件宽度把镜头再拉远一点，保证整个物件都在画面里
+      let d = f.d;
+      if (f.w) {
+        const need = f.w / (2 * Math.tan((focus.fov * Math.PI / 180) / 2) * camera.aspect) * 1.1;
+        d = Math.max(d, need);
+      } else if (camera.aspect < 1) {
+        // 竖屏横向视野窄：镜头再退一点，别让物件顶到屏幕两边
+        d *= 1 + Math.min(0.3, (1 - camera.aspect) * 0.6);
+      }
+      focus.dist = d;
       focus.target.set(a.pos.x, f.y, f.z);
       focus.lastTouch = t;
     }
     function clearFocus() {
       const sg = spinGroups[focus.id];
       if (sg) sg.obj.rotation.y = sg.base;
-      filmStrip.position.z = -5.66;
       focus.id = null;
     }
 
+    /* ── 给「物件卡片」用的独立模型：克隆一份，材质各自独立 ─── */
+    function modelFor(id, clipPlane) {
+      const src = {
+        polaroid: polaroidCam, letter: letterG, wish: cake, merch: merch,
+        film: scroll, card: cardG, gacha: gacha, coffee: cup,
+        bear: bear, rabbit: rabbit, coco: coco,
+      }[id];
+      if (!src) return null;
+      const g = new THREE.Group();
+      const c = src.clone(true);
+      c.position.set(0, 0, 0);
+      const sg = spinGroups[id];
+      if (sg) c.rotation.y = sg.base;
+      c.traverse(o => {
+        if (!o.isMesh) return;
+        const srcMat = o.material;
+        const m = srcMat.clone();
+        const pname = srcMat.userData && srcMat.userData.photoName;
+        if (pname) {
+          m.userData = { photoName: pname };
+          (photoClones[pname] = photoClones[pname] || []).push(m);
+          const pm = photoMats[pname];
+          if (pm && pm.map) { m.map = pm.map; m.color.set(0xffffff); m.needsUpdate = true; }
+        }
+        if (clipPlane) m.clippingPlanes = [clipPlane];
+        o.material = m;
+        o.castShadow = true;
+      });
+      g.add(c);
+      const extras = {};
+      if (id === 'letter') {
+        const p = letterPaper.clone(true);
+        p.visible = true;
+        p.position.set(0, 0.36, 0.2);
+        p.rotation.set(-0.25, -0.9, 0);
+        p.scale.setScalar(1.1);
+        g.add(p);
+      }
+      if (id === 'gacha') {
+        // 胶囊先不挂到模型上（否则会把包围盒撑大），由展示台自己加回去
+        const cp = cap.clone(true);
+        cp.visible = true;
+        cp.position.set(0, 0.13, 0.7);
+        cp.traverse(o => { if (o.isMesh) { o.material = o.material.clone(); o.material.transparent = false; o.material.opacity = 1; } });
+        extras.capsule = cp;
+      }
+      if (id === 'film') extras.scroll = SCROLL;
+      return { group: g, extras: extras, id: id };
+    }
+
     /* ── public API ───────────────────────────────────────── */
+    canvas.style.touchAction = 'none';   // 触屏上拖动画面是转视角，不是滚页面
     return {
       renderer, scene, camera, anchors,
       update,
       resize,
       project,
       pick,
+      modelFor,
+      layoutScroll,
       interact: trigger,
       focus: setFocus,
       unfocus: clearFocus,
@@ -1570,13 +1934,24 @@
         ejectMat.needsUpdate = true;
       },
       setNight(on) { renderer.toneMappingExposure = on ? 0.58 : 1.06; },
-      resetView() { state.dragYaw = 0; state.dragPitch = 0; dragState.moved = false; },
-      setScroll(p) { state.scroll = Number.isFinite(p) ? Math.max(0, Math.min(1, p)) : 0; },
+      resetView() {
+        state.dragYaw = 0; state.dragPitch = 0; dragState.moved = false;
+        state.fpYaw = 0.075; state.fpPitch = -0.03;
+      },
+      setEnter(p) { state.enterT = Number.isFinite(p) ? Math.max(0, Math.min(1, p)) : 0; },
+      setMode(m) { state.mode = m === 'fp' ? 'fp' : 'room'; },
+      get mode() { return state.mode; },
+      setScrollOpen(o, instant) {
+        scrollOT = Number.isFinite(o) ? Math.max(0, Math.min(1, o)) : 1;
+        if (instant) { scrollO = scrollOT; layoutScroll(scrollO); }
+      },
+      get scrollOpen() { return scrollOT; },
       get dragging() { return dragState.active; },
+      beginDrag,   // 热点光晕上按下也要能拖动视角
       getView() {
         return {
           yaw: state.dragYaw, pitch: state.dragPitch, moved: dragState.moved,
-          focus: focus.id, spin: focus.spin,
+          focus: focus.id, spin: focus.spin, mode: state.mode, enter: state.enter,
         };
       },
     };

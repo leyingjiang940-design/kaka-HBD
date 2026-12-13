@@ -13,7 +13,7 @@
 <link rel="stylesheet" href="css/style.css" />
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230a0a0c'/%3E%3Ccircle cx='16' cy='16' r='8' fill='%23e0344a'/%3E%3C/svg%3E" />
 </head>
-<body>
+<body class="is-home">
 
 <!-- ── loader ───────────────────────────────────────────── -->
 <div class="loader" id="loader">
@@ -27,55 +27,62 @@
   <canvas id="gl"></canvas>
   <div class="stage__grain"></div>
   <div class="stage__vignette"></div>
-
-  <!-- hotspot labels projected from 3D -->
+  <!-- hotspot dots projected from 3D -->
   <div class="hotspots" id="hotspots"></div>
-
-  <!-- room overlay -->
-  <div class="roombar" id="roombar">
-    <p class="roombar__hint"><span class="roombar__dot"></span>拖动画面可以转动视角 <i>·</i> 点击发光的小物开始互动</p>
-    <nav class="nav" id="nav">
-      <a href="#room" data-nav="room">房间</a>
-      <a href="#cards" data-nav="cards">小卡片</a>
-      <a href="#wall" data-nav="wall">留言墙</a>
-    </nav>
-  </div>
 </div>
 
-<!-- ── main scroll content ──────────────────────────────── -->
-<main>
+<!-- ── top bar：中间标题，右上视角切换 ─────────────────── -->
+<header class="topbar" id="topbar">
+  <button class="topbar__back" id="backPill" type="button" hidden>← <span id="backText">返回房间</span></button>
+  <div class="topbar__brand">
+    <span class="topbar__script">Happy&nbsp;Birthday</span>
+    <span class="topbar__sub">Birthday Cafe <i>·</i> open today only</span>
+  </div>
+  <div class="topbar__modes">
+    <button class="pill" id="modeTour" type="button" data-mode="tour">演示</button>
+    <button class="pill" id="modeFp" type="button" data-mode="fp">第一人称</button>
+  </div>
+</header>
 
-  <!-- 00 / hero -->
-  <section class="sect sect--hero" id="hero">
-    <header class="hero">
-      <p class="hero__kicker">给 kaka 的生日礼物 <span>·</span> a little cafe that opens today only</p>
-      <h1 class="hero__title">
-        <span class="hero__script">Happy&nbsp;Birthday</span>
-        <span class="hero__sub">Birthday&nbsp;Cafe <i>·</i> open today only</span>
-      </h1>
-    </header>
-    <div class="hero__scroll">
-      <span class="hero__scrollLine"></span>
-      <span>向下滚动，讲一个愿望</span>
-    </div>
-  </section>
+<!-- ── 00 / home：点一下进门，不滑动 ───────────────────── -->
+<section class="home" id="home">
+  <p class="hero__kicker">给 kaka 的生日礼物 <span>·</span> a little cafe that opens today only</p>
+  <h1 class="hero__title">
+    <span class="hero__script">Happy&nbsp;Birthday</span>
+    <span class="hero__sub">Birthday&nbsp;Cafe <i>·</i> open today only</span>
+  </h1>
+  <button class="enter" id="enterRoom" type="button">
+    <span class="enter__txt">进入房间</span>
+    <span class="enter__arrow">→</span>
+  </button>
+  <p class="home__hint">点一下就能进门 · 不用滑动</p>
+</section>
 
-  <!-- 01 / the room -->
-  <section class="sect sect--room" id="room">
-    <div class="sect__head">
-      <span class="sect__no">01</span>
-      <h2 class="sect__title">房间里藏着十个小秘密</h2>
-      <span class="sect__rule"></span>
-      <span class="sect__en">Ten little secrets hide in the room.</span>
-    </div>
-    <div class="roomcopy">
-      <p>🐻 熊把气球全吹起来了，🐇 兔把灯串绕了三圈。<br />
-      他们把想对你说的话，藏在了房间的每个角落。</p>
-    </div>
-  </section>
+<!-- ── 01 / room：拖动转视角，点物件冒气泡 ─────────────── -->
+<p class="roomhint" id="roomHint"><span class="roomhint__dot"></span><span id="roomHintText">拖动画面转动视角 · 点击发光的小物开始互动</span></p>
 
-  <!-- 02 / tear-off card -->
-  <section class="sect sect--cards" id="cards">
+<div class="bubble" id="bubble" hidden>
+  <p class="bubble__text" id="bubbleText"></p>
+  <span class="bubble__tail"></span>
+</div>
+<button class="actpill" id="actPill" type="button" hidden>
+  <span class="actpill__icon" id="actIcon">🎂</span>
+  <span class="actpill__name" id="actName">生日蛋糕</span>
+  <span class="actpill__sep">·</span>
+  <span class="actpill__act" id="actText">许愿</span>
+  <span class="actpill__arrow">→</span>
+</button>
+
+<!-- ── 底部标签：房间 / 小卡 / 留言墙 ───────────────────── -->
+<nav class="tabs" id="tabs" aria-label="页面切换">
+  <button class="tabs__btn is-on" type="button" data-tab="room"><i>🏠</i><span>房间</span></button>
+  <button class="tabs__btn" type="button" data-tab="cards"><i>🎴</i><span>小卡</span></button>
+  <button class="tabs__btn" type="button" data-tab="wall"><i>📝</i><span>留言墙</span></button>
+</nav>
+
+<!-- ── 02 / 小卡：按住虚线撕开 ─────────────────────────── -->
+<section class="panel" id="panelCards" hidden>
+  <div class="panel__inner">
     <div class="sect__head">
       <span class="sect__no">02</span>
       <h2 class="sect__title">拆一张小卡</h2>
@@ -83,30 +90,45 @@
       <span class="sect__en">Tear one card open.</span>
     </div>
 
-    <div class="cardwrap">
-      <div class="postcard" id="postcard">
-        <div class="postcard__perf">
-          <button class="postcard__tear" id="tear" type="button">✂ 撕开</button>
-        </div>
-        <div class="postcard__front">
-          <div class="postcard__body">
-            <div class="postcard__label">
-              <span class="postcard__you">You</span>
-              <span class="postcard__meta">birthday benefit · No.01</span>
-            </div>
-            <div class="postcard__emoji">🐻🐇</div>
+    <div class="tear" id="tear">
+      <div class="tear__card">
+        <div class="tear__inner">
+          <div class="tear__back">
+            <p class="tear__quote">“生日快乐不是关于变老，<br />是关于还能再多一岁。”</p>
+            <p class="tear__sign">— 熊 &amp; 兔</p>
+            <p class="tear__tiny">🐻 🐇</p>
+          </div>
+          <div class="tear__front">
+            <img class="tear__img" src="assets/card.jpg" alt="小卡" draggable="false" />
           </div>
         </div>
-        <div class="postcard__back">
-          <p class="postcard__quote">“生日快乐不是关于变老，<br />是关于还能再多一岁。”</p>
-          <p class="postcard__sign">— 熊 &amp; 兔</p>
+        <!-- 顶部的票根：左边还粘着，右边被撕下来 -->
+        <div class="tear__stub tear__stub--fixed" aria-hidden="true">
+          <div class="tear__stubIn">
+            <span class="tear__you">You</span>
+            <span class="tear__meta">birthday benefit · No.01</span>
+            <span class="tear__emoji">🐻🐇</span>
+          </div>
         </div>
+        <div class="tear__stub tear__stub--pull" id="tearPull" aria-hidden="true">
+          <div class="tear__stubIn">
+            <span class="tear__you">You</span>
+            <span class="tear__meta">birthday benefit · No.01</span>
+            <span class="tear__emoji">🐻🐇</span>
+          </div>
+        </div>
+        <div class="tear__perf" aria-hidden="true"><span>✂</span></div>
+        <button class="tear__grip" id="tearGrip" type="button" aria-label="撕开小卡">✂ 撕开</button>
       </div>
+      <p class="tear__hint" id="tearHint">按住顶部的虚线，向右撕开</p>
+      <button class="tear__reset" id="tearReset" type="button" hidden>重新贴上，再撕一次</button>
     </div>
-  </section>
+  </div>
+</section>
 
-  <!-- 03 / guestbook wall -->
-  <section class="sect sect--wall" id="wall">
+<!-- ── 03 / 留言墙 ─────────────────────────────────────── -->
+<section class="panel" id="panelWall" hidden>
+  <div class="panel__inner">
     <div class="sect__head">
       <span class="sect__no">03</span>
       <h2 class="sect__title">留言墙</h2>
@@ -119,17 +141,41 @@
       <input class="gbook__input gbook__input--msg" id="gmsg" type="text" placeholder="写一句想说的话…" maxlength="60" />
       <button class="gbook__submit" type="submit">贴上去</button>
     </form>
-  </section>
-
-  <!-- 04 / footer -->
-  <section class="sect sect--end" id="end">
-    <div class="end__mark">🐻&nbsp;🐇</div>
     <p class="end__line">今天只为你营业。</p>
     <p class="end__en">Open today only — for kaka.</p>
-  </section>
-</main>
+  </div>
+</section>
 
-<!-- ── polaroid camera：点开直接就是相机，不再有说明弹窗 ──── -->
+<!-- ── 物件卡片：左边 3D 展示台，右边说明 + 参考图 ──────── -->
+<div class="objcard" id="objcard" hidden>
+  <div class="objcard__backdrop" data-close></div>
+  <div class="objcard__card" role="dialog" aria-modal="true" aria-labelledby="ocTitle">
+    <button class="objcard__x" type="button" data-close aria-label="关闭">✕</button>
+    <div class="objcard__viewer">
+      <canvas id="viewer"></canvas>
+      <p class="objcard__hint" id="ocHint">拖动旋转 · 滚轮缩放</p>
+    </div>
+    <div class="objcard__side">
+      <p class="objcard__kicker" id="ocKicker"></p>
+      <h3 class="objcard__title" id="ocTitle"></h3>
+      <div class="objcard__body" id="ocBody"></div>
+      <div class="objcard__refs" id="ocRefs"></div>
+    </div>
+  </div>
+</div>
+
+<!-- ── 照片放大 ─────────────────────────────────────────── -->
+<div class="lightbox" id="lightbox" hidden>
+  <button class="lightbox__x" id="lightboxX" type="button" aria-label="关闭">✕</button>
+  <button class="lightbox__nav lightbox__nav--prev" id="lightboxPrev" type="button" aria-label="上一张">‹</button>
+  <figure class="lightbox__fig">
+    <img id="lightboxImg" alt="" />
+    <figcaption id="lightboxCap"></figcaption>
+  </figure>
+  <button class="lightbox__nav lightbox__nav--next" id="lightboxNext" type="button" aria-label="下一张">›</button>
+</div>
+
+<!-- ── polaroid camera：点开直接就是相机 ───────────────── -->
 <div class="shot" id="shot" hidden>
   <video id="shotVideo" playsinline muted autoplay></video>
   <p class="shot__hint" id="shotHint">正在打开相机…</p>
@@ -156,35 +202,9 @@
   <button class="tool" type="button" data-tool="reset" title="回到正面">⟳</button>
 </div>
 
-<!-- ── close-up observation bar ──────────────────────────── -->
-<div class="focusbar" id="focusBar" hidden>
-  <div class="focusbar__info">
-    <span class="focusbar__icon" id="focusIcon">🎂</span>
-    <div class="focusbar__txt">
-      <b id="focusName">生日蛋糕</b>
-      <small id="focusHint">拖动旋转 · 360° 观察</small>
-    </div>
-  </div>
-  <div class="focusbar__acts">
-    <button class="focusbar__go" id="focusGo" type="button">打开</button>
-    <button class="focusbar__back" id="focusBack" type="button">返回房间</button>
-  </div>
-</div>
-
-<!-- ── modal for hotspot content ─────────────────────────── -->
-<div class="modal" id="modal" hidden>
-  <div class="modal__backdrop" data-close></div>
-  <div class="modal__card" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
-    <button class="modal__x" type="button" data-close aria-label="关闭">✕</button>
-    <span class="modal__icon" id="modalIcon">🐻</span>
-    <h3 class="modal__title" id="modalTitle"></h3>
-    <p class="modal__en" id="modalEn"></p>
-    <div class="modal__body" id="modalBody"></div>
-  </div>
-</div>
-
 <script src="vendor/three.min.js"></script>
 <script src="js/scene.js"></script>
+<script src="js/viewer.js"></script>
 <script src="js/app.js"></script>
 </body>
 </html>
