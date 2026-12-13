@@ -13,6 +13,7 @@
   const canvas = $('gl');
   const hotLayer = $('hotspots');
   const loader = $('loader');
+  const sfx = (n, gap) => { if (window.Sfx) window.Sfx.play(n, gap); };   // 音效合成在 js/sfx.js
 
   const cafe = CafeScene.init(canvas);
   const anchors = cafe.anchors;
@@ -80,6 +81,7 @@
   function enterFocus(a) {
     focusId = a.id;
     gachaUi = -1;
+    sfx('pop');
     if (!fpOn) cafe.focus(a.id);              // 第一人称只冒气泡，不动镜头
     if (a.id === 'film' && cafe.scrollStep === 0) cafe.setScrollStep(1);   // 凑近看的时候先把第一张拉开
     if (a.id !== 'polaroid' && a.id !== 'gacha') cafe.interact(a.id);       // 物件自己也动一下
@@ -91,6 +93,7 @@
 
   function exitFocus() {
     if (!focusId) return;
+    sfx('back');
     if (focusId === 'gacha' && cafe.gachaState() >= 3) cafe.resetCapsule();   // 蛋还在手里：放回去
     focusId = null;
     cafe.unfocus();
@@ -255,6 +258,7 @@
   function openObjCard(a) {
     cardAnchor = a;
     stopTyping();
+    sfx('open');
     objcard.hidden = false;                   // 先显示，卡片才有尺寸
     ocKicker.textContent = a.en;
     ocTitle.textContent = nameOf(a);
@@ -264,7 +268,7 @@
       viewer.setModel(a.id, {
         scrollO: a.id === 'film' ? cafe.scrollOpen : 1,
         onClick: () => {
-          if (a.id === 'wish') { const i = $('wishInput'); if (i) i.focus(); return; }
+          if (a.id === 'wish') { const i = $('wishInput'); if (i) i.focus(); sfx('tap'); return; }
           if (a.id === 'gacha') { spinGacha(); return; }
           if (a.id === 'film') { stepScroll(1); return; }
           cafe.interact(a.id);
@@ -282,6 +286,7 @@
   function closeObjCard() {
     if (objcard.hidden) return;
     stopTyping();
+    sfx('close');
     const wasGacha = cardAnchor && cardAnchor.id === 'gacha';
     objcard.hidden = true;
     cardAnchor = null;
@@ -446,6 +451,7 @@
       if (bi >= blocks.length) { stopTyping(); return; }
       blocks[bi].style.visibility = 'visible';
       ci++;
+      if (ci % 2 === 0) sfx('type', 40);                 // 写字的嗒嗒声
       blocks[bi].textContent = full[bi].slice(0, ci);
       if (ci >= full[bi].length) { bi++; ci = 0; }
     }, 26);
@@ -468,16 +474,19 @@
     lbIdx = clamp(i, 0, list.length - 1);
     showLb();
     lightbox.hidden = false;
+    sfx('zoom');
   }
   function closeLightbox() {
     if (lightbox.hidden) return;
     lightbox.hidden = true;
     lbImg.removeAttribute('src');
+    sfx('close');
   }
   function stepLb(d) {
     if (lightbox.hidden || lbList.length < 2) return;
     lbIdx = (lbIdx + d + lbList.length) % lbList.length;
     showLb();
+    sfx('tick');
   }
   $('lightboxX').addEventListener('click', closeLightbox);
   lbPrev.addEventListener('click', () => stepLb(-1));
@@ -492,6 +501,7 @@
     home = false;
     document.body.classList.remove('is-home');
     cafe.setEnter(1);
+    sfx('enter');                                       // 门铃 + 暖和弦
   });
 
   /* ── 底部标签：房间 / 小卡 / 留言墙 ───────────────────── */
@@ -499,6 +509,7 @@
   const panelCards = $('panelCards'), panelWall = $('panelWall');
   function setTab(t) {
     tab = t;
+    sfx('tab');
     tabBtns.forEach(b => b.classList.toggle('is-on', b.dataset.tab === t));
     panelCards.hidden = t !== 'cards';
     panelWall.hidden = t !== 'wall';
@@ -510,6 +521,7 @@
   /* ── 右上角：演示 / 第一人称 ──────────────────────────── */
   const modeTour = $('modeTour'), modeFp = $('modeFp');
   function setFp(on) {
+    if (on !== fpOn) sfx('mode');
     fpOn = on;
     cafe.setMode(on ? 'fp' : 'room');
     modeFp.classList.toggle('is-on', on);
@@ -518,6 +530,7 @@
   }
   function startTour() {
     setFp(false);
+    sfx('mode');
     tourOn = true;
     tourIdx = -1;
     modeTour.classList.add('is-on');
@@ -576,12 +589,14 @@
   }
   function finishTear() {
     tearDone = true;
+    sfx('rip');
     setTear(1, 0, 0);
     tear.classList.add('is-done');
     tearReset.hidden = false;
     tearHint.textContent = tearCopy().done;
   }
   function resetTear() {
+    sfx('stick');
     cancelAnimationFrame(tearRaf);
     tearDrag = null;
     tearDone = false;
@@ -592,6 +607,7 @@
   }
   tearCard.addEventListener('pointerdown', (e) => {
     if (tearDone || e.target.closest('.tear__grip')) return;
+    sfx('rustle', 90);
     cancelAnimationFrame(tearRaf);
     tearDrag = { id: e.pointerId, x: e.clientX, y: e.clientY, p0: tearP };
     try { tearCard.setPointerCapture(e.pointerId); } catch (_) { /* 合成事件 */ }
@@ -603,6 +619,7 @@
     const dx = e.clientX - tearDrag.x, dy = e.clientY - tearDrag.y;
     const p = clamp(tearDrag.p0 + dx / W, 0, 1);
     setTear(p, dx - (p - tearDrag.p0) * W, dy);
+    if (Math.abs(e.clientX - tearDrag.x) > 6) sfx('rustle', 110);   // 撕的时候纸一直在响
     const c = tearCopy();
     tearHint.textContent = p > 0.55 ? c.soon : c.drag;
   });
@@ -656,6 +673,7 @@
     if (!m) { gmsg.focus(); return; }
     userNotes.unshift({ n, m, e: '🎀' });
     renderNotes(true);
+    sfx('pin');
     gname.value = ''; gmsg.value = '';
     gmsg.blur();
   });
@@ -720,6 +738,7 @@
   }
   async function openCamera() {
     if (!shot.hidden) return;
+    sfx('polaroid');                                     // 机身咔哒一声
     shot.hidden = false;
     resetShotResult();
     await startCamera();
@@ -730,6 +749,7 @@
   }
   function closeCamera() {
     clearTimeout(shotTimer);
+    if (!shot.hidden) sfx('close');
     shot.hidden = true;
     shot.classList.remove('is-flash');
     camState = 'idle';
@@ -738,6 +758,7 @@
   }
   function shoot() {
     if (!camStream) return;
+    sfx('shutter');
     const vw = shotVideo.videoWidth || 640;
     const vh = shotVideo.videoHeight || 480;
     const cv = document.createElement('canvas');
@@ -791,8 +812,10 @@
   shotRetake.addEventListener('click', () => {
     clearTimeout(shotTimer);
     resetShotResult();
+    sfx('tick');
     startCamera();
   });
+  shotDownload.addEventListener('click', () => sfx('tick'));
 
   /* ── 键盘 ─────────────────────────────────────────────── */
   window.addEventListener('keydown', (e) => {
@@ -861,6 +884,8 @@
     const b = e.target.closest('.tool');
     if (!b) return;
     const k = b.dataset.tool;
+    const toolSnd = { more: 'tick', lang: 'tick', night: 'night', font: 'tick', emoji: 'sparkle', reset: 'back' };
+    if (toolSnd[k]) sfx(toolSnd[k]);
     if (k === 'more') {
       toolsEl.classList.toggle('is-open');
       b.setAttribute('aria-expanded', toolsEl.classList.contains('is-open') ? 'true' : 'false');

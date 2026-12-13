@@ -323,20 +323,25 @@
   const _bx = new THREE.Vector3(), _by = new THREE.Vector3(), _bz = new THREE.Vector3(), _bm = new THREE.Matrix4();
   /* 整个头套 + 下缘不规则的刘海：edgeFn(方位角) 给出下缘的仰角
      中段往外鼓一点，下缘贴回脸上 */
-  function hairShell(rad, hs, edgeFn) {
-    const NA = 120, NY = 18, pos = [], uv = [], idx = [];
-    for (let j = 0; j <= NY; j++) {
-      const v = j / NY;
+  function hairShell(rad, hs, edgeFn, prof) {
+    // prof.k(仰角, 方位角) 给出壳的厚度（相对脸球的倍数），prof.rimW(方位角) 决定发缘往里收多少
+    const p = prof || {};
+    const NA = p.na || 360, NY = p.ny || 44, kAt = p.k;
+    const rows = NY + 2, pos = [], uv = [], idx = [];
+    for (let j = 0; j < rows; j++) {
+      const v = Math.min(1, j / NY), isRim = j > NY;
       for (let i = 0; i <= NA; i++) {
         const u = i / NA, ax = -Math.PI + u * Math.PI * 2;
         const ay = Math.PI / 2 + (edgeFn(ax) - Math.PI / 2) * v;
-        const k = 1.03 + 0.06 * Math.sin(Math.PI * v);
+        let k = kAt(ay, ax);
+        // 发缘再往里收一圈，绒布头发才不是一张纸
+        if (isRim) k -= Math.min(k - 0.99, 0.07) * (p.rimW ? p.rimW(ax) : 1);
         const c = Math.cos(ay);
         pos.push(Math.sin(ax) * c * hs[0] * rad * k, Math.sin(ay) * hs[1] * rad * k, Math.cos(ax) * c * hs[2] * rad * k);
         uv.push(u, v);
       }
     }
-    for (let j = 0; j < NY; j++) for (let i = 0; i < NA; i++) {
+    for (let j = 0; j < rows - 1; j++) for (let i = 0; i < NA; i++) {
       const a = j * (NA + 1) + i, b = a + 1, c = a + NA + 1, d = c + 1;
       idx.push(a, c, b, b, c, d);
     }
@@ -347,12 +352,13 @@
     geo.computeVertexNormals();
     // 接缝处两排顶点法线取平均，避免后脑勺出现一条明暗线
     const nrm = geo.attributes.normal;
-    for (let j = 0; j <= NY; j++) {
+    for (let j = 0; j < rows; j++) {
       const a = j * (NA + 1), b = a + NA;
       const x = nrm.getX(a) + nrm.getX(b), y = nrm.getY(a) + nrm.getY(b), z = nrm.getZ(a) + nrm.getZ(b);
       const l = Math.hypot(x, y, z) || 1;
       nrm.setXYZ(a, x / l, y / l, z / l); nrm.setXYZ(b, x / l, y / l, z / l);
     }
+    geo.userData.kAt = kAt;      // 发缝 / 翘毛要贴着同一张壳
     return geo;
   }
   /* 把一撮毛立到指定位置：dir 是毛尖方向，face 是毛片的正面朝向 */
@@ -624,125 +630,244 @@
     return g;
   }
 
-  /* ── 谷子：陆沉 40cm 棉花娃娃（深棕发、红色刺绣圆眼、托在眼睛下面的金丝半框、白色毛绒外套）── */
+  /* ── 谷子：陆沉 40cm 棉花娃娃（照着参考照片 1:1 做）──
+     圆圆的糯米团脸，厚厚一层深棕绒布头发：左边的刘海又长又尖、一直搭到左眼上，
+     右边是一小块圆刘海，中间还垂下一颗小齿；两侧的垂发垂到脸颊，耳朵从垂发下面露出一点。
+     红色刺绣圆眼，下面托着一副金丝半框，脸颊三道腮红，嘴是一小段微笑的绣线，
+     脖子上一圈厚厚的羊羔毛领，V 口里露出红衬衫。 */
   function makeMerch(plateTex) {
     const g = new THREE.Group();
-    const skin = plush(0xfbeee4), coat = plush(0xfbf7f0);
-    const hair = plush(0x33201a, { side: THREE.DoubleSide });
-    const red = plush(0xb81f38);
+    /* 照片 → 模型：1px = 0.00112；照片里娃娃歪了约 3.5°，先绕两眼连线中点摆正再量 */
+    const PX = 0.00112, TILT = 0.062, TC = Math.cos(TILT), TS = Math.sin(TILT);
+    const lv = (x, y) => { const dx = x - 648.5, dy = y - 766; return [648.5 + dx * TC - dy * TS, 766 + dx * TS + dy * TC]; };
+    const HCX = 636, HCY = 672, HA = 245, HB = 222;      // 头球中心与半轴（摆正后的像素）
+    const R = HA * PX, HS = [1, HB / HA, 0.93];
+    const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+    const sm = (t) => { t = clamp(t, 0, 1); return t * t * (3 - 2 * t); };
+    const tab = (t, x) => {
+      if (x <= t[0][0]) return t[0][1];
+      for (let i = 1; i < t.length; i++) if (x <= t[i][0]) { const a = t[i - 1], b = t[i]; return a[1] + (b[1] - a[1]) * (x - a[0]) / (b[0] - a[0]); }
+      return t[t.length - 1][1];
+    };
+    // 脸球上的角度：脸是扁圆的，五官直接按照片像素摆
+    const faceAng = (x, y) => {
+      const p = lv(x, y), X = (p[0] - HCX) / HA, Y = (HCY - p[1]) / HB;
+      const ay = Math.asin(clamp(Y, -0.999, 0.999));
+      return [Math.asin(clamp(X / Math.cos(ay), -0.999, 0.999)), ay];
+    };
+    const faceStick = (m, ax, ay, roll, lift) => stick(m, R + (lift == null ? 0.002 : lift), ax, ay, roll || 0, HS);
+    const onFace = (ax, ay, lift) => new THREE.Vector3(
+      Math.sin(ax) * Math.cos(ay) * HS[0], Math.sin(ay) * HS[1], Math.cos(ax) * Math.cos(ay) * HS[2]).multiplyScalar(R + (lift == null ? 0.005 : lift));
+
+    const skin = plush(0xf2d9cc, { emissive: 0xf2d9cc, emissiveIntensity: .1 });   // 脸要一直亮亮的，不被发影压灰
+    const coat = plush(0xe0d0ba, { bumpScale: .07 });
+    const shirt = plush(0x4a1412);
+    // 头发：照片里的深棕绒布，顺毛方向有很淡的细纹（房间暖光很亮，底色要压到接近照片里的深棕）
+    const hairTex = (base, lo, hi) => canvasTex(256, 256, (c, w, h) => {
+      c.fillStyle = base; c.fillRect(0, 0, w, h);
+      for (let i = 0; i < 3200; i++) {
+        const x = Math.random() * w, y = Math.random() * h, l = 5 + Math.random() * 13;
+        c.strokeStyle = Math.random() < .5 ? 'rgba(' + lo + ',' + (.12 + Math.random() * .18) + ')' : 'rgba(' + hi + ',' + (.1 + Math.random() * .16) + ')';
+        c.lineWidth = 1 + Math.random() * 1.2;
+        c.beginPath(); c.moveTo(x, y); c.lineTo(x + (Math.random() - .5) * 2, y + l); c.stroke();
+      }
+    }, 7, 1);
+    const hair = plush(0xffffff, { map: hairTex('#33211a', '24,14,9', '84,54,36'), side: THREE.DoubleSide, bumpScale: .09, sheen: .05, sheenColor: new THREE.Color(0x6e4a36) });
+    const hair2 = plush(0xffffff, { map: hairTex('#402a1d', '26,15,10', '92,60,40'), side: THREE.DoubleSide, bumpScale: .09, sheen: .05, sheenColor: new THREE.Color(0x6e4a36) });   // 翘毛用的那一片，颜色略浅一点才看得出是一片单独的绒布
     const ink = new THREE.MeshStandardMaterial({ color: 0x241a18, roughness: .35 });
-    const gold = M.gold();
-    const eyeRed = new THREE.MeshStandardMaterial({ color: 0xc9263c, roughness: .7 });
-    const eyeRim = new THREE.MeshStandardMaterial({ color: 0x8f1827, roughness: .75 });
-    const stitch = new THREE.MeshStandardMaterial({ color: 0xd9606c, roughness: .9 });
-    const mouthMat = new THREE.MeshStandardMaterial({ color: 0x8a3b3b, roughness: .75 });
+    const gold = new THREE.MeshStandardMaterial({ color: 0xa07c2c, roughness: .55, metalness: .2 });
+    const eyeRed = new THREE.MeshStandardMaterial({ color: 0x8a1c15, roughness: .8 });
+    const eyeRim = new THREE.MeshStandardMaterial({ color: 0x64120e, roughness: .88 });
+    const stitch = new THREE.MeshStandardMaterial({ color: 0xc8544a, roughness: .9 });
+    const mouthMat = new THREE.MeshStandardMaterial({ color: 0x7a2e22, roughness: .8 });
+    const seamMat = new THREE.MeshStandardMaterial({ color: 0x170e09, roughness: 1 });
 
     // 底座：黑色亚克力圆台 + 红圈
-    g.add(cyl(0.27, 0.285, 0.04, 48, M.dark(), 0, 0.02, 0));
-    const ring = new THREE.Mesh(new THREE.TorusGeometry(0.274, 0.008, 8, 48), M.red());
+    g.add(cyl(0.29, 0.305, 0.04, 48, M.dark(), 0, 0.02, 0));
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(0.294, 0.008, 8, 48), M.red());
     ring.rotation.x = Math.PI / 2; ring.position.y = 0.042; g.add(ring);
 
     // 坐着的腿 + 圆头小皮鞋
     [-1, 1].forEach(s => {
-      const leg = new THREE.Mesh(new THREE.CapsuleGeometry(0.06, 0.11, 6, 14), coat);
-      leg.rotation.x = Math.PI / 2; leg.position.set(s * 0.085, 0.105, 0.09); g.add(leg);
-      g.add(sph(0.066, ink, s * 0.085, 0.092, 0.195, 1, .8, 1.25, 20));
+      const leg = new THREE.Mesh(new THREE.CapsuleGeometry(0.052, 0.09, 6, 14), coat);
+      leg.rotation.x = Math.PI / 2; leg.position.set(s * 0.075, 0.095, 0.08); g.add(leg);
+      g.add(sph(0.058, ink, s * 0.075, 0.083, 0.172, 1, .8, 1.25, 20));
     });
 
-    // 身体：白色毛绒外套 + 红领口 + 小领带 + 金扣 + 胸口玫瑰
-    g.add(lathe([[0, 0.05], [0.13, 0.055], [0.185, 0.11], [0.198, 0.23], [0.182, 0.35], [0.145, 0.45], [0.09, 0.51], [0, 0.52]], coat, 36, 1, 1, .88));
-    const collar = new THREE.Mesh(new THREE.TorusGeometry(0.095, 0.032, 12, 30), red);
-    collar.rotation.x = Math.PI / 2; collar.position.y = 0.495; collar.scale.set(1, .9, 1); g.add(collar);
-    g.add(sph(0.024, red, 0, 0.455, 0.135, 1, 1, .7, 12));
-    g.add(sph(0.04, red, 0, 0.385, 0.158, .7, 1.7, .32, 14));
-    g.add(sph(0.013, gold, 0, 0.3, 0.172, 1, 1, .7, 10));
-    g.add(sph(0.013, gold, 0, 0.22, 0.176, 1, 1, .7, 10));
-    // 胸口一朵小玫瑰：五片花瓣 + 金色花心
-    const rose = new THREE.Group(); rose.position.set(-0.1, 0.385, 0.136); rose.rotation.set(-0.1, -0.42, 0);
-    for (let i = 0; i < 5; i++) {
-      const a = (i / 5) * Math.PI * 2;
-      rose.add(sph(0.02, red, Math.cos(a) * 0.018, Math.sin(a) * 0.018, 0, 1, 1, .45, 10));
-    }
-    rose.add(sph(0.012, gold, 0, 0, 0.008, 1, 1, .7, 8));
-    g.add(rose);
+    // 身体：白色羊羔毛外套
+    g.add(lathe([[0, 0.045], [0.125, 0.05], [0.165, 0.1], [0.18, 0.19], [0.172, 0.27], [0.15, 0.33], [0.11, 0.37], [0, 0.38]], coat, 36, 1, 1, .9));
+    // 领口：两条厚厚的羊羔毛领从后颈绕到胸前，合成一个 V 口，露出里面的红衬衫
+    [-1, 1].forEach(s => {
+      const curve = new THREE.CatmullRomCurve3([
+        [0, 0.385, -0.14], [s * 0.11, 0.382, -0.1], [s * 0.15, 0.372, 0.0], [s * 0.135, 0.352, 0.09],
+        [s * 0.095, 0.328, 0.15], [s * 0.045, 0.31, 0.18], [s * 0.008, 0.303, 0.19],
+      ].map(p => new THREE.Vector3(p[0], p[1], p[2])));
+      g.add(new THREE.Mesh(new THREE.TubeGeometry(curve, 40, 0.04, 12), coat));
+      const up = new THREE.Vector3(0, 1, 0), side = new THREE.Vector3(), off = new THREE.Vector3();
+      for (let i = 0; i <= 30; i++) {          // 一圈一圈往外鼓的小毛球，就是羊羔毛那种卷卷的颗粒
+        const t = i / 30, p = curve.getPoint(t), a = i * 2.4;
+        side.crossVectors(curve.getTangent(t), up).normalize();
+        off.copy(up).multiplyScalar(Math.cos(a) * 0.03).addScaledVector(side, Math.sin(a) * 0.03);
+        g.add(sph(0.02 + (i % 3) * 0.004, coat, p.x + off.x, p.y + off.y, p.z + off.z, 1, 1, 1, 10));
+      }
+    });
+    g.add(sph(0.05, shirt, 0.006, 0.346, 0.132, 1, .55, .85, 18));
 
     // 手臂（肩膀处有轴，会挥手）
     const mkArm = (s) => {
-      const a = new THREE.Group(); a.position.set(s * 0.17, 0.43, 0);
-      const sl = new THREE.Mesh(new THREE.CapsuleGeometry(0.052, 0.13, 6, 14), coat); sl.position.y = -0.095; a.add(sl);
-      a.add(sph(0.052, skin, 0, -0.215, 0, 1, 1, 1, 16));
+      const a = new THREE.Group(); a.position.set(s * 0.165, 0.315, 0.005);
+      const sl = new THREE.Mesh(new THREE.CapsuleGeometry(0.05, 0.11, 6, 14), coat); sl.position.y = -0.085; a.add(sl);
+      a.add(sph(0.047, skin, 0, -0.195, 0, 1, 1, 1, 16));
       a.rotation.z = s * 0.34; g.add(a); return a;
     };
     g.userData.armR = mkArm(1); g.userData.armL = mkArm(-1);
 
-    // 头
-    const head = new THREE.Group(); head.position.set(0, 0.73, 0.01); g.add(head);
-    const R = 0.215, HS = [1.05, .97, .98];
-    head.add(sph(R, skin, 0, 0, 0, HS[0], HS[1], HS[2], 40));
+    // 头：圆圆的糯米团脸
+    const head = new THREE.Group(); head.position.set(0, 0.624, 0.01); g.add(head);
+    head.add(sph(R, skin, 0, 0, 0, HS[0], HS[1], HS[2], 48));
+    // 耳朵：左边那只从垂发下面露出半个圆，右边那只被垂发挡住
+    head.add(faceStick(sph(0.036, skin, 0, 0, 0, 1, 1.1, .8, 16), -1.5, -0.447, 0, 0.012));
+    head.add(faceStick(sph(0.036, skin, 0, 0, 0, 1, 1.1, .8, 16), 1.5, -0.33, 0, 0.01));
 
-    // 脸：红色刺绣圆眼（平的，不鼓）+ 腮红三道绣线
-    [-1, 1].forEach(s => {
+    // 五官：红色刺绣圆眼 + 金丝半框 + 三道腮红 + 一小段微笑
+    const EXL = faceAng(577.5, 773.5), EXR = faceAng(720.5, 766), EYE = 25.5 * PX;
+    [EXL, EXR].forEach(a => {
       const eg = new THREE.Group();
-      eg.add(sph(0.039, eyeRim, 0, 0, 0, 1, 1.04, .16, 24));
-      eg.add(sph(0.034, eyeRed, 0, 0, 0.003, 1, 1.04, .16, 24));
-      head.add(stick(eg, R + 0.002, s * 0.36, -0.1, 0, HS));
-      [-0.07, 0, 0.07].forEach(dx => {
-        head.add(stick(box(0.0055, 0.017, 0.003, stitch, 0, 0, 0), R + 0.002, s * 0.45 + dx, -0.36, 0, HS));
-      });
+      eg.add(sph(EYE * 1.16, eyeRim, 0, 0, 0, 1, 1, .12, 28));
+      eg.add(sph(EYE, eyeRed, 0, 0, 0.002, 1, 1, .12, 28));
+      head.add(faceStick(eg, a[0], a[1]));
     });
-    // 金丝半框：一根连续的绣线，从左眼外侧绕到右眼外侧，中间隔着鼻梁
-    const onFace = (ax, ay) => new THREE.Vector3(
-      Math.sin(ax) * Math.cos(ay) * HS[0], Math.sin(ay) * HS[1], Math.cos(ax) * Math.cos(ay) * HS[2]).multiplyScalar(R + 0.004);
-    const wire = [], UX = 0.36, UY = -0.1, UR = 0.214;
-    for (let i = 0; i <= 14; i++) {
-      const th = Math.PI + (i / 14) * Math.PI * 0.75;
-      wire.push(onFace(-UX + UR * Math.cos(th), UY + UR * Math.sin(th)));
-    }
-    for (let i = 1; i < 6; i++) {
-      const t = i / 6;
-      wire.push(onFace(-0.209 + 0.418 * t, -0.251 + 0.02 * Math.sin(t * Math.PI)));
-    }
-    for (let i = 14; i >= 0; i--) {
-      const th = Math.PI + (i / 14) * Math.PI * 0.75;
-      wire.push(onFace(UX - UR * Math.cos(th), UY + UR * Math.sin(th)));
-    }
-    head.add(new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(wire), 96, 0.0042, 6), gold));
-    // 小嘴：一小段微笑的绣线
-    const mg = new THREE.Group();
-    const mouth = new THREE.Mesh(new THREE.TorusGeometry(0.02, 0.0045, 6, 14, Math.PI * 0.7), mouthMat);
-    mouth.rotation.z = Math.PI * 1.15; mg.add(mouth);
-    head.add(stick(mg, R + 0.002, 0, -0.42, 0, HS));
-
-    // 头发：整个头套 + 锯齿刘海 + 头顶两撮翘毛
-    const EDGE = [[-3.14, -0.8], [-1.75, -0.8], [-1.42, -0.28], [-1.12, -0.42], [-0.94, -0.04],
-      [-0.74, 0.14], [-0.54, 0.12], [-0.34, 0.18], [-0.14, 0.10], [0.04, -0.06],
-      [0.22, 0.14], [0.42, 0.22], [0.60, 0.14], [0.80, 0.16], [0.94, -0.04],
-      [1.12, -0.42], [1.42, -0.28], [1.75, -0.8], [3.14, -0.8]];
-    const edgeFn = (ax) => {
-      for (let i = 1; i < EDGE.length; i++) {
-        if (ax <= EDGE[i][0]) {
-          const a = EDGE[i - 1], b = EDGE[i];
-          const t = Math.max(0, Math.min(1, (ax - a[0]) / (b[0] - a[0])));
-          return a[1] + (b[1] - a[1]) * t;
-        }
-      }
-      return EDGE[EDGE.length - 1][1];
+    const lens = (a, s, rev) => {
+      const pts = [];
+      for (let j = 0; j <= 16; j++) { const th = (j / 16) * Math.PI; pts.push(onFace(a[0] + s * 0.236 * Math.cos(th), a[1] + 0.07 - 0.21 * Math.sin(th))); }
+      return rev ? pts.reverse() : pts;
     };
-    head.add(new THREE.Mesh(hairShell(R, HS, edgeFn), hair));
-    [[-1, 1], [1, 0.9]].forEach(([s, k]) => {
-      head.add(aimedTuft(new THREE.Vector3(s * 0.095, 0.155, -0.02),
-        new THREE.Vector3(s * 0.6, 0.78, -0.05), new THREE.Vector3(0, 0, 1), 0.052 * k, 0.19 * k, 0.45, hair));
+    const wire = lens(EXL, -1);
+    const e0 = [EXL[0] + 0.236, EXL[1] + 0.07], e1 = [EXR[0] - 0.236, EXR[1] + 0.07];
+    for (let i = 1; i < 5; i++) wire.push(onFace(e0[0] + (e1[0] - e0[0]) * i / 5, e0[1] + (e1[1] - e0[1]) * i / 5));
+    wire.push(...lens(EXR, 1, true));
+    head.add(new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(wire), 140, 0.0036, 6), gold));
+    [[555, 816], [740, 806]].forEach(p => {
+      const a = faceAng(p[0], p[1]);
+      [-0.058, 0, 0.058].forEach(dx => head.add(faceStick(box(0.0058, 0.02, 0.003, stitch, 0, 0, 0), a[0] + dx, a[1], 0)));
+    });
+    const mg = new THREE.Group(), ma = faceAng(649.5, 812);
+    const mouth = new THREE.Mesh(new THREE.TorusGeometry(0.06, 0.0042, 6, 14, 0.9), mouthMat);
+    mouth.rotation.z = Math.PI * 1.5 - 0.45; mouth.position.y = 0.054; mg.add(mouth);
+    head.add(faceStick(mg, ma[0], ma[1]));
+
+    /* 头发壳：厚度按片子里量出来的侧面轮廓，正面 / 背面薄一点 */
+    const K_SIDE = [[1.57, 1.25], [1.4, 1.23], [1.2, 1.2], [0.9, 1.176], [0.7, 1.16], [0.5, 1.146], [0.37, 1.124], [0.25, 1.105],
+      [0.15, 1.09], [0.05, 1.085], [-0.05, 1.1], [-0.15, 1.14], [-0.25, 1.18], [-0.35, 1.23], [-0.45, 1.27], [-0.8, 1.27]];
+    const kBase = (ay) => 1.06 + 0.19 * sm((ay - 0.05) / 1.2);
+    const kAt = (ay, ax) => {
+      const a = Math.abs(ax), kb = kBase(ay);
+      return kb + (tab(K_SIDE, ay) - kb) * sm((a - 0.6) / 0.5) * (1 - sm((a - 2.1) / 0.7));
+    };
+    // 照片像素 → 发壳上的角度（迭代几次，解出落在壳上的那一点）
+    const shellAng = (x, y) => {
+      const p = lv(x, y), X = (p[0] - HCX) / HA, Y = (HCY - p[1]) / HB;
+      let k = 1.1, ax = 0, ay = 0;
+      for (let i = 0; i < 24; i++) {
+        ay = Math.asin(clamp(Y / k, -0.999, 0.999));
+        ax = Math.asin(clamp(X / (k * Math.cos(ay)), -0.999, 0.999));
+        k = (k + kAt(ay, ax)) / 2;
+      }
+      return [ax, ay];
+    };
+    // 刘海下缘：照片里逐列量出来的最低头发像素（左边长垂发 → 小缺口 → 圆刘海 → 中间小齿 → 右刘海 → 右垂发）
+    const FRINGE = [
+      [342, 721], [360, 712], [376, 713], [380, 736], [390, 757], [400, 777], [410, 787], [420, 797], [430, 804], [442, 807],
+      [456, 806], [462, 804], [468, 787], [472, 780], [480, 765], [490, 770], [500, 775], [514, 774], [518, 759], [524, 746],
+      [528, 731], [534, 718], [538, 704], [546, 697], [552, 690], [560, 683], [570, 683],
+      [572, 756], [580, 755], [588, 755], [590, 737], [596, 734], [600, 730], [606, 725], [612, 720], [618, 714], [624, 705],
+      [630, 699], [636, 693], [642, 686], [650, 684], [658, 684], [660, 687], [666, 692], [672, 695], [678, 698], [686, 699],
+      [692, 697], [696, 695], [700, 689], [702, 677], [704, 667], [706, 664], [712, 667], [720, 669], [730, 671], [740, 673],
+      [750, 676], [760, 677], [770, 678], [780, 679], [790, 681], [798, 685], [804, 691], [810, 700], [814, 713], [818, 722],
+      [824, 728], [830, 729], [836, 723], [846, 726], [848, 768], [856, 764], [864, 762], [872, 761], [880, 756], [890, 760],
+      [900, 765], [906, 782], [914, 776], [920, 776],
+    ];
+    const EP = [];
+    let lastAx = -9;
+    FRINGE.forEach(p => { const a = shellAng(p[0], p[1]); const ax = Math.max(a[0], lastAx + 1e-4); EP.push([ax, a[1]]); lastAx = ax; });
+    const BACK = -0.55, NT = 720, ET = new Float32Array(NT + 1);
+    for (let i = 0; i <= NT; i++) {
+      const ax = -Math.PI + (i / NT) * Math.PI * 2;
+      let v;
+      if (ax <= EP[0][0]) v = EP[0][1] + (BACK - EP[0][1]) * sm((EP[0][0] - ax) / (EP[0][0] + Math.PI));
+      else if (ax >= EP[EP.length - 1][0]) { const e = EP[EP.length - 1]; v = e[1] + (BACK - e[1]) * sm((ax - e[0]) / (Math.PI - e[0])); }
+      else { v = EP[EP.length - 1][1]; for (let j = 1; j < EP.length; j++) if (ax <= EP[j][0]) { const a = EP[j - 1], b = EP[j]; v = a[1] + (b[1] - a[1]) * (ax - a[0]) / (b[0] - a[0]); break; } }
+      ET[i] = v;
+    }
+    const edgeFn = (ax) => {
+      const f = clamp((ax + Math.PI) / (Math.PI * 2) * NT, 0, NT), i = Math.min(NT - 1, Math.floor(f));
+      return ET[i] + (ET[i + 1] - ET[i]) * (f - i);
+    };
+    head.add(new THREE.Mesh(hairShell(R, HS, edgeFn, { k: kAt, rimW: (ax) => 1 - sm((Math.abs(ax) - 0.35) / 0.45) }), hair));
+    const hairPt = (ax, ay, lift) => {
+      const k = kAt(ay, ax) + (lift || 0);
+      return new THREE.Vector3(Math.sin(ax) * Math.cos(ay) * HS[0] * R * k, Math.sin(ay) * HS[1] * R * k, Math.cos(ax) * Math.cos(ay) * HS[2] * R * k);
+    };
+    // 两道发缝：头顶一大圈弧线（发帽的边），刘海片的上沿连着右边一个小钩
+    const seam = (pts) => new THREE.Mesh(
+      new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts.map(p => { const a = shellAng(p[0], p[1]); return hairPt(a[0], a[1], 0.0015); })), 72, 0.0032, 6), seamMat);
+    head.add(seam([[460, 630], [476, 606], [495, 588], [514, 569], [551, 541], [589, 519], [626, 503], [664, 494], [701, 494], [739, 503], [764, 519], [789, 544], [808, 575], [820, 600], [826, 625], [826, 650]]));
+    head.add(seam([[482, 606], [520, 606], [564, 616], [607, 625], [651, 631], [695, 628], [732, 619], [757, 606], [776, 594], [789, 606], [801, 616], [814, 625], [820, 650], [820, 675], [814, 694]]));
+    // 两撮翘毛：照片里是压在发壳上的一小片绒布，边缘有一圈暗线；片子的轮廓之外还有一小截平片伸出去
+    const tuftPt = (x, y, lift) => {
+      const p = lv(x, y), a = shellAng(x, y), q = hairPt(a[0], a[1], lift);
+      const px = HCX + q.x / PX, py = HCY - q.y / PX;                       // 这一点落在照片的哪里
+      if (Math.abs(px - p[0]) < 1.5 && Math.abs(py - p[1]) < 1.5) return q;   // 在发壳轮廓之内：贴着壳面
+      return new THREE.Vector3((p[0] - HCX) * PX, (HCY - p[1]) * PX, 0);      // 在轮廓之外：一片平片
+    };
+    const tuft = (tri, lift, mat) => {
+      const M = 14, pos = [], uv = [], idx = [], at = {};
+      const pt = (i, j) => {
+        const key = i * 64 + j;
+        if (at[key] != null) return at[key];
+        const u = i / M, v = j / M;
+        const x = tri[0][0] + (tri[1][0] - tri[0][0]) * u + (tri[2][0] - tri[0][0]) * v;
+        const y = tri[0][1] + (tri[1][1] - tri[0][1]) * u + (tri[2][1] - tri[0][1]) * v;
+        const p = lv(x, y), q = tuftPt(x, y, lift);
+        pos.push(q.x, q.y, q.z); uv.push(p[0] / 900, p[1] / 900);
+        return (at[key] = pos.length / 3 - 1);
+      };
+      for (let i = 0; i < M; i++) for (let j = 0; j < M - i; j++) {
+        const a = pt(i, j), b = pt(i + 1, j), c = pt(i, j + 1);
+        idx.push(a, b, c);
+        if (i + j < M - 1) idx.push(b, pt(i + 1, j + 1), c);
+      }
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+      geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+      geo.setIndex(idx); geo.computeVertexNormals();
+      return new THREE.Mesh(geo, mat);
+    };
+    const tuftSeam = (pts, lift) => new THREE.Mesh(
+      new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts.map(p => tuftPt(p[0], p[1], lift))), 48, 0.0028, 6), seamMat);
+    const TUFTS = [
+      { tri: [[444, 438], [522, 428], [482, 478]], lift: 0.009 },      // 左上角那一小撮
+      { tri: [[770, 427], [918, 556], [792, 512]], lift: 0.009 },      // 右上侧那一大撮
+    ];
+    TUFTS.forEach(t => {
+      head.add(tuft(t.tri, t.lift, hair2));
+      const e = [[0, 1], [1, 2], [2, 0]].map(k => [0, 1, 2, 3, 4, 5, 6].map(n => {
+        const a = t.tri[k[0]], b = t.tri[k[1]];
+        return [a[0] + (b[0] - a[0]) * n / 6, a[1] + (b[1] - a[1]) * n / 6];
+      }));
+      e.forEach(seg => head.add(tuftSeam(seg, t.lift + 0.0015)));
     });
 
-    // 铭牌：立在底座前面，不再埋进台子里
+    // 铭牌：立在底座前面
     const plate = new THREE.Group();
-    plate.add(box(0.3, 0.078, 0.012, gold, 0, 0, 0));
-    const face = new THREE.Mesh(new THREE.PlaneGeometry(0.285, 0.064), new THREE.MeshBasicMaterial({ map: plateTex }));
+    plate.add(box(0.28, 0.072, 0.012, gold, 0, 0, 0));
+    const face = new THREE.Mesh(new THREE.PlaneGeometry(0.266, 0.059), new THREE.MeshBasicMaterial({ map: plateTex }));
     face.position.z = 0.007; plate.add(face);
-    plate.position.set(0, 0.062, 0.31); plate.rotation.x = -0.42; g.add(plate);
+    plate.position.set(0, 0.058, 0.325); plate.rotation.x = -0.42; g.add(plate);
 
     g.userData.head = head;
     g.traverse(o => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
+    head.traverse(o => { if (o.isMesh) o.receiveShadow = false; });   // 头发又厚又蓬，会把整张脸罩在阴影里
     return g;
   }
 
@@ -768,6 +893,9 @@
     const room = new THREE.Group();
     scene.add(room);
 
+    /* 音效：这里只管喊名字，合成在 js/sfx.js 里 */
+    const sfx = (n) => { if (window.Sfx) window.Sfx.play(n); };
+
     /* lighting */
     scene.add(new THREE.AmbientLight(0x3a2f36, 0.9));
     const hemi = new THREE.HemisphereLight(0xffe2d2, 0x1a1016, 0.5); scene.add(hemi);
@@ -788,7 +916,7 @@
     neonLight.position.set(0, 3.4, -5.2); scene.add(neonLight);
 
     const warmLight = new THREE.PointLight(C.warm, 11, 11, 2);
-    warmLight.position.set(-1.6, 2.7, 0.6); scene.add(warmLight);
+    warmLight.position.set(-1.9, 3.0, 0.9); scene.add(warmLight);   // 离谷子的头顶远一点，头发才不会被烤成浅棕
 
     /* floor */
     const floorMat = new THREE.MeshStandardMaterial({
@@ -821,6 +949,24 @@
     // crown moulding
     room.add(box(13.6, 0.14, 0.34, M.trim(), 0, 5.32, -5.82));
     room.add(box(0.34, 0.14, 13.6, M.trim(), 5.82, 5.32, 0));
+
+    /* 天花板：法线朝下，只有镜头在它下面（室内、第一人称、竖屏抬头）才看得见；
+       俯视整个房间时背面被剔除，不会把房间挡住 */
+    const ceilTex = canvasTex(512, 512, (g, w, h) => {
+      g.fillStyle = '#3b161c'; g.fillRect(0, 0, w, h);
+      for (let i = 0; i < 300; i++) {                         // 细木纹
+        g.strokeStyle = 'rgba(0,0,0,.16)'; g.lineWidth = 1;
+        const y = Math.random() * h;
+        g.beginPath(); g.moveTo(0, y); g.lineTo(w, y + (Math.random() - .5) * 5); g.stroke();
+      }
+      g.fillStyle = '#1c0a0d';                                // 一道道深色木梁
+      for (let i = 0; i < 4; i++) g.fillRect(0, Math.round(i * h / 4 + h / 9), w, Math.round(h / 24));
+    });
+    const ceilMat = new THREE.MeshStandardMaterial({ map: ceilTex, roughness: .95, transparent: true, opacity: 0 });
+    const ceiling = new THREE.Mesh(new THREE.PlaneGeometry(24, 17), ceilMat);
+    ceiling.rotation.x = Math.PI / 2;                         // 法线朝下
+    ceiling.position.set(-4, 5.4, 1.5);
+    room.add(ceiling);
 
     /* neon sign on back wall */
     const signTex = neonTex('Happy Birthday', 'Birthday Cafe  ·  open today only');
@@ -1246,6 +1392,7 @@
       scrollPhotos.push(photo);
     }
     let scrollO = 0, scrollOT = 0;          // 默认卷着，等人来拉开
+    let lastScrollStep = 0;
     /* 第 k 张照片完全露出来时，卷轴要拉开多少（k=0 就是卷起来） */
     const stepO = (k) => (k <= 0 ? 0 : Math.min(1, (0.67 + SCROLL.step * (k - 1) - SCROLL.min) / (SCROLL.len - SCROLL.min)));
     const stepOf = (o) => {
@@ -1292,10 +1439,13 @@
     const FX_DUR = { letter: 3.4, wish: 1.6, merch: 2.8, film: 2.4, card: 2.4, coffee: 3.2, bear: 2.0, rabbit: 2.0, coco: 2.2 };
     const easeOut = (x) => 1 - Math.pow(1 - x, 3);
 
+    const FX_SND = { letter: 'letter', wish: 'wish', merch: 'merch', film: 'film', card: 'card',
+      coffee: 'coffee', bear: 'bear', rabbit: 'rabbit', coco: 'coco' };
     function trigger(id) {
       if (id === 'gacha') { startGacha(); return; }   // 扭蛋机有自己的状态机
       if (!(id in FX_DUR)) return;
       fx[id] = 0;
+      if (FX_SND[id]) sfx(FX_SND[id]);                 // 每个物件有自己的声音
     }
 
 
@@ -1552,6 +1702,7 @@
     /* 扭蛋状态机：0 待机 → 1 摇手柄+弹道 → 2 躺在空档里 → 3 蹲下拿 →
        4 拿在手里 → 5 打开 → 6 已经打开 */
     const gS = { s: 0, t: 0, cb: null };
+    const gFx = {};                                   // 流程里每个音效只响一次
     const capFrom = new THREE.Vector3(), _hand = new THREE.Vector3(), _fwd = new THREE.Vector3();
     function handPos(out) {
       camera.getWorldDirection(_fwd);
@@ -1569,6 +1720,8 @@
       capTop.position.set(0, 0, 0); capTop.rotation.set(0, 0, 0);
       capBot.position.set(0, 0, 0);
       slip.visible = false;
+      for (const k in gFx) delete gFx[k];
+      sfx('gacha');                                   // 手柄棘轮咔咔咔
       gS.s = 1; gS.t = 0;
       return true;
     }
@@ -1795,7 +1948,7 @@
     };
     /* portrait screens get a wider lens and a longer pull-back so the
        bear, the rabbit and the cake all stay in frame */
-    const lens = { fov: 38, dist: 1, shift: 0 };
+    const lens = { fov: 38, dist: 1, shift: 0, drop: 0 };
 
     /* ── close-up focus: 镜头推进，物件自己慢慢转 360° ──────── */
     const FOCUS = {
@@ -1846,7 +1999,8 @@
       const orbit = sc * 0.42;
       const radius = Math.hypot(s.base.x, s.base.z) * inZ * s.zoom * lens.dist;
       const ang = Math.atan2(s.base.z, s.base.x) + orbit + state.dragYaw;
-      const y = s.base.y * (1 - sc * 0.16) + state.dragPitch * 4.2;
+      // 竖屏把镜头压到天花板下面，抬头才看得到天花板（否则墙顶以上是一片黑）
+      const y = s.base.y * (1 - sc * 0.16) * (1 - 0.09 * lens.drop) + state.dragPitch * 4.2;
       _roomPos.set(
         Math.cos(ang) * radius,
         Math.max(1.4, y),
@@ -1886,6 +2040,10 @@
         camera.position.copy(_roomPos);
       }
       camera.lookAt(_roomTgt);
+
+      // 镜头降到天花板下面时天花板淡入；俯视时完全不显示
+      const co = Math.max(0, Math.min(1, (5.45 - camera.position.y) / 0.25));
+      ceilMat.opacity = co; ceiling.visible = co > 0.01;
 
       const fpFov = camera.aspect < 1 ? 82 : 62;
       const baseFov = lens.fov + (fpFov - lens.fov) * state.fp;
@@ -1929,8 +2087,9 @@
         lens.fov = 38 + 16 * k;
         lens.dist = 1 + 0.34 * k;
         lens.shift = 1.4 * k;
+        lens.drop = k;
       } else {
-        lens.fov = 38; lens.dist = 1; lens.shift = 0;
+        lens.fov = 38; lens.dist = 1; lens.shift = 0; lens.drop = 0;
       }
       camera.fov = lens.fov;
       camera.updateProjectionMatrix();
@@ -2006,6 +2165,8 @@
         if (Math.abs(scrollOT - scrollO) < 0.001) scrollO = scrollOT;
         layoutScroll(scrollO);
       }
+      const sk = stepOf(scrollOT);
+      if (sk !== lastScrollStep) { lastScrollStep = sk; sfx('slide'); }   // 每拉开 / 卷回一张响一下
       filmA.pos.x = SCROLL.x + SCROLL.min + scrollO * (SCROLL.len - SCROLL.min);   // 热点跟着纸卷走
       if (focus.id === 'film') {
         filmCam(false);
@@ -2031,6 +2192,8 @@
       if (gS.s === 1) {
         gS.t += dt;
         const e = gS.t;
+        if (e >= 0.5 && !gFx.out) { gFx.out = 1; sfx('capOut'); }     // 胶囊从肚口钻出来
+        if (e >= 0.9 && !gFx.roll) { gFx.roll = 1; sfx('roll'); }    // 沿着弹道滚
         crank.rotation.z = e < 0.5 ? -(e / 0.5) * Math.PI * 2 : 0;      // 摇手柄转一整圈
         belly.rotation.y += dt * 4.5 * Math.max(0, 1 - e / 1.1);        // 肚里的蛋跟着晃
         if (e < 0.5) {
@@ -2049,6 +2212,7 @@
           if (f >= 1) { gS.s = 2; gS.t = 0; }
         }
       } else if (gS.s === 2) {
+        if (!gFx.drop) { gFx.drop = 1; sfx('drop'); }                   // 掉进空档
         gS.t += dt;                                                     // 掉进空档，弹两下停住
         const k = Math.min(1, gS.t / 0.6);
         cap.position.set(
@@ -2061,6 +2225,7 @@
           cap.rotation.z *= 1 - Math.min(1, dt * 8);
         }
       } else if (gS.s === 3) {
+        if (!gFx.grab) { gFx.grab = 1; sfx('grab'); }                   // 蹲下来拿蛋
         gS.t += dt;                                                     // 蹲下来，把蛋拿到手里
         const k = Math.min(1, gS.t / 0.85);
         handPos(_hand);
@@ -2073,6 +2238,8 @@
         cap.position.lerp(_hand, Math.min(1, dt * 14));
         cap.quaternion.slerp(camera.quaternion, Math.min(1, dt * 8));
       } else if (gS.s === 5) {
+        if (!gFx.crack) { gFx.crack = 1; sfx('crack'); }                // 胶囊掀开
+        if (gS.t > 0.4 && !gFx.slip) { gFx.slip = 1; sfx('slip'); }     // 纸条冒出来
         gS.t += dt;                                                     // 打开：上半壳掀开，纸条冒出来
         handPos(_hand);
         cap.position.lerp(_hand, Math.min(1, dt * 14));
@@ -2428,6 +2595,7 @@
       resetCapsule() {
         if (gS.s === 0) return;
         gS.s = 0; gS.t = 0;
+        for (const k in gFx) delete gFx[k];
         cap.visible = false;
         gacha.add(cap);
         cap.position.set(0, 0, 0); cap.rotation.set(0, 0, 0);
@@ -2439,9 +2607,9 @@
         focus.spin = 0;
       },
       onCapsuleOpened(cb) { gS.cb = cb; },
-      ejectPhoto() { ejectT = 0; },
+      ejectPhoto() { ejectT = 0; sfx('eject'); },
       get focusId() { return focus.id; },
-      setCakeWish(txt) { drawPlaque(txt); },
+      setCakeWish(txt) { drawPlaque(txt); sfx('chime'); },
       setPolaroidPhoto(cv) {
         const tex = new THREE.CanvasTexture(cv);
         tex.colorSpace = THREE.SRGBColorSpace;

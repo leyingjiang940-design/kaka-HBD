@@ -223,6 +223,7 @@
       e.preventDefault();
       zoom = Math.max(0.55, Math.min(1.9, zoom * (1 + e.deltaY * 0.0012)));
       lastTouch = performance.now();
+      if (window.Sfx) window.Sfx.play('zoom', 90);   // 滚轮缩放的小咔哒
     }, { passive: false });
 
     window.addEventListener('resize', () => { if (active) resize(); });
